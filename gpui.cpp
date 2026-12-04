@@ -14154,6 +14154,9 @@ static void PaintElNodeInner(PaintCtx* ctx, El* e, bool skipOverlay) {
                 ctx->scrolls[scrollSlot].viewportH = e->input->viewH;
             }
             VecAppend(ctx->inputs, e->input);
+            if (ctx->window && ctx == &ctx->window->paint) {
+                e->input->paintWin = ctx->window;
+            }
         }
     }
 
@@ -24016,7 +24019,7 @@ static void DrawFrame(Window* win, void* native, int pxW, int pxH, float dipW,
     VecClear(win->paint.selectionSourceBlocks);
     VecClear(win->paint.tableCells);
     win->paint.tableCellDepth = 0;
-    VecClear(win->paint.inputs);
+    WindowForgetPaintedInputs(win);
     win->paint.textDocLen = 0;
     win->paint.selA = -1;
     win->paint.selB = -1;
@@ -28245,7 +28248,17 @@ Window* AppFirstOpenWindow(App* app) {
 
 static void ReapForget(Window* w);
 
+void WindowForgetPaintedInputs(Window* win) {
+    for (InputState* input : win->paint.inputs) {
+        if (input->paintWin == win) {
+            input->paintWin = nullptr;
+        }
+    }
+    VecClear(win->paint.inputs);
+}
+
 Window::~Window() {
+    WindowForgetPaintedInputs(this);
     if (input && input->focusWin == this) {
         input->focusWin = nullptr;
         input->focused = false;
@@ -49426,6 +49439,14 @@ InputState::~InputState() {
         scrollbarRendererDrop(scrollbarRendererUser);
     }
     InputSyntaxCacheFree(this);
+    if (paintWin) {
+        Vec<InputState*>& painted = paintWin->paint.inputs;
+        for (int i = len(painted) - 1; i >= 0; i--) {
+            if (painted[i] == this) {
+                VecRemoveAt(painted, i);
+            }
+        }
+    }
 
     if (focusWin) {
         if (focusWin->input == this) {
