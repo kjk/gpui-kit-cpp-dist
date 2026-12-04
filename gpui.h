@@ -4981,7 +4981,8 @@ float ScrollbarSlideOffset(float trackWidth, float position);
 void WindowScrollFadeSweep(Window* win);
 void WindowScrollFadeFree(Window* win);
 
-void WindowForgetPaintedInputs(Window* win);
+void WindowListPaintedInput(Window* win, InputState* input);
+void WindowsForgetInput(InputState* input);
 
 enum class IconName : uint8_t {
     None = 0,
@@ -8101,8 +8102,6 @@ struct InputState {
     bool focused = false;
 
     Window* focusWin = nullptr;
-
-    Window* paintWin = nullptr;
     bool disabled = false;
     bool readonly = false;
 
@@ -9367,6 +9366,8 @@ struct Window {
     App* app = nullptr;
     PlatWindow* plat = nullptr;
     PaintCtx paint = {};
+
+    bool listsInputs = false;
     Arena* frameArena = nullptr;
 
     LayoutCache* layout = nullptr;

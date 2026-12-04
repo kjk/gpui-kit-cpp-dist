@@ -14153,9 +14153,10 @@ static void PaintElNodeInner(PaintCtx* ctx, El* e, bool skipOverlay) {
                 ctx->scrolls[scrollSlot].scrollY = (float)e->input->scrollY;
                 ctx->scrolls[scrollSlot].viewportH = e->input->viewH;
             }
-            VecAppend(ctx->inputs, e->input);
             if (ctx->window && ctx == &ctx->window->paint) {
-                e->input->paintWin = ctx->window;
+                WindowListPaintedInput(ctx->window, e->input);
+            } else {
+                VecAppend(ctx->inputs, e->input);
             }
         }
     }
@@ -24019,7 +24020,7 @@ static void DrawFrame(Window* win, void* native, int pxW, int pxH, float dipW,
     VecClear(win->paint.selectionSourceBlocks);
     VecClear(win->paint.tableCells);
     win->paint.tableCellDepth = 0;
-    WindowForgetPaintedInputs(win);
+    VecClear(win->paint.inputs);
     win->paint.textDocLen = 0;
     win->paint.selA = -1;
     win->paint.selB = -1;
@@ -28248,17 +28249,35 @@ Window* AppFirstOpenWindow(App* app) {
 
 static void ReapForget(Window* w);
 
-void WindowForgetPaintedInputs(Window* win) {
-    for (InputState* input : win->paint.inputs) {
-        if (input->paintWin == win) {
-            input->paintWin = nullptr;
+static Vec<Window*> gWindowsListingInputs;
+
+void WindowListPaintedInput(Window* win, InputState* input) {
+    if (!win->listsInputs) {
+        win->listsInputs = true;
+        VecAppend(gWindowsListingInputs, win);
+    }
+    VecAppend(win->paint.inputs, input);
+}
+
+void WindowsForgetInput(InputState* input) {
+    for (Window* win : gWindowsListingInputs) {
+        Vec<InputState*>& painted = win->paint.inputs;
+        for (int i = len(painted) - 1; i >= 0; i--) {
+            if (painted[i] == input) {
+                VecRemoveAt(painted, i);
+            }
         }
     }
-    VecClear(win->paint.inputs);
 }
 
 Window::~Window() {
-    WindowForgetPaintedInputs(this);
+    if (listsInputs) {
+        for (int i = len(gWindowsListingInputs) - 1; i >= 0; i--) {
+            if (gWindowsListingInputs[i] == this) {
+                VecRemoveAt(gWindowsListingInputs, i);
+            }
+        }
+    }
     if (input && input->focusWin == this) {
         input->focusWin = nullptr;
         input->focused = false;
@@ -49439,14 +49458,7 @@ InputState::~InputState() {
         scrollbarRendererDrop(scrollbarRendererUser);
     }
     InputSyntaxCacheFree(this);
-    if (paintWin) {
-        Vec<InputState*>& painted = paintWin->paint.inputs;
-        for (int i = len(painted) - 1; i >= 0; i--) {
-            if (painted[i] == this) {
-                VecRemoveAt(painted, i);
-            }
-        }
-    }
+    WindowsForgetInput(this);
 
     if (focusWin) {
         if (focusWin->input == this) {
