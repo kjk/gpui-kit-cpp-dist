@@ -46277,11 +46277,14 @@ Str Utf8CarryFinish(Utf8Carry* carry);
 
 struct LineCarry {
     StrBuilder partial;
+    int maxBytes = kProcessMaxLineBytes;
+    bool skipLong = false;
+    bool skipping = false;
 };
 
-void LineCarryInit(LineCarry* carry);
+void LineCarryInit(LineCarry* carry, int maxBytes = 0, bool skipLong = false);
 void LineCarryFree(LineCarry* carry);
-bool LineCarryPush(LineCarry* carry, Str text, Vec<Str>* lines, Str* error);
+int LineCarryPush(LineCarry* carry, Str text, Vec<Str>* lines);
 Str LineCarryFinish(LineCarry* carry);
 
 struct ProcessSpawnOptions {
@@ -46289,6 +46292,9 @@ struct ProcessSpawnOptions {
     bool stdinPipe = false;
     bool lines = false;
     double timeoutSeconds = 0;
+
+    int maxLineBytes = 0;
+    bool skipLongLines = false;
 };
 
 struct ProcessStreamEvent {
@@ -46357,7 +46363,8 @@ void ProcessStdinFail(ProcessEventBox* box);
 
 bool ProcessStdinTake(ProcessEventBox* box, Vec<char>* out, bool* ended);
 
-void ProcessDecodeInit(ProcessDecodeState* state, bool lines);
+void ProcessDecodeInit(ProcessDecodeState* state, bool lines,
+                       int maxLineBytes = 0, bool skipLongLines = false);
 void ProcessDecodeFree(ProcessDecodeState* state);
 bool ProcessDecodeFeed(ProcessDecodeState* state, ProcessEventBox* box,
                        ProcessStreamEvent::Kind kind, const uint8_t* bytes,
