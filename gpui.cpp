@@ -24688,7 +24688,7 @@ static bool WindowKeyDownDispatch(Window* win, int key, bool shift, bool ctrl,
         kd.imeInProgress = flags.imeInProgress;
         if (WindowDispatchKeyEvent(win, &kd)) {
 
-            win->eatChar = true;
+            win->eatChar = !kd.keepChar;
             AppInvalidate(win);
             return true;
         }
@@ -63041,6 +63041,8 @@ void PopupMenuOpen(PopupMenuState* s, Ctx* cx) {
     }
     s->open = true;
     s->selected = -1;
+    s->filterLen = 0;
+    s->filter[0] = 0;
     PopupMenuCloseSubmenu(s, cx);
     Notify(cx);
 }
@@ -63054,6 +63056,8 @@ void PopupMenuDismiss(PopupMenuState* s, Ctx* cx) {
     s->previousFocus = {};
     s->open = false;
     s->selected = -1;
+    s->filterLen = 0;
+    s->filter[0] = 0;
     PopupMenuCloseSubmenu(s, cx);
     Notify(cx);
 }
@@ -63344,6 +63348,100 @@ void PopupMenuState::OnSubmenuHover(PopupMenuState* self, Ctx* cx,
         self->openSubmenu = (int)ix;
         Notify(cx);
     }
+}
+
+Str PopupMenuFilter(const PopupMenuState* s) {
+    if (!s || s->filterLen <= 0) {
+        return {};
+    }
+    return Str(s->filter, s->filterLen);
+}
+
+void PopupMenuSetFilter(PopupMenuState* s, Ctx* cx, Str filter) {
+    if (!s) {
+        return;
+    }
+    int n = len(filter);
+    int cap = (int)sizeof(s->filter) - 1;
+    if (n > cap) {
+
+        n = cap;
+        while (n > 0 && ((uint8_t)filter.s[n] & 0xC0) == 0x80) {
+            n--;
+        }
+    }
+    if (n > 0) {
+        memcpy(s->filter, filter.s, n);
+    }
+    s->filter[n] = 0;
+    s->filterLen = n;
+
+    s->selected = -1;
+    s->scrollY = 0;
+    s->scrollToCheckedFrames = 0;
+    PopupMenuCloseSubmenu(s, cx);
+    if (cx && cx->win && s->focus.IsValid()) {
+        FocusHandleFocus(cx->win, s->focus);
+    }
+    Notify(cx);
+}
+
+void PopupMenuState::OnFilterKey(PopupMenuState* self, Ctx* cx,
+                                 const KeyEvent* ev) {
+    KeyEvent* e = const_cast<KeyEvent*>(ev);
+    if (!self || !self->open || !ev->down) {
+        return;
+    }
+    if (ev->ch) {
+        if (ev->ch < 32 || ev->ch == 127) {
+            return;
+        }
+        char buf[8];
+        int n = Utf8Encode(buf, ev->ch);
+        if (n > 0 && self->filterLen + n < (int)sizeof(self->filter)) {
+            char tmp[sizeof(self->filter)];
+            memcpy(tmp, self->filter, self->filterLen);
+            memcpy(tmp + self->filterLen, buf, n);
+            PopupMenuSetFilter(self, cx, Str(tmp, self->filterLen + n));
+        }
+        e->propagate = false;
+        return;
+    }
+    bool chord = (ev->ctrl || ev->alt || ev->platform || ev->function) &&
+                 !ev->preferCharacterInput;
+    if (chord) {
+        return;
+    }
+    if (ev->vk == KeyBack) {
+        if (self->filterLen > 0) {
+            int n = self->filterLen - 1;
+            while (n > 0 && ((uint8_t)self->filter[n] & 0xC0) == 0x80) {
+                n--;
+            }
+            PopupMenuSetFilter(self, cx, Str(self->filter, n));
+        }
+        e->propagate = false;
+        return;
+    }
+    if (ev->vk == KeyEscape) {
+
+        if (self->filterLen > 0) {
+            PopupMenuSetFilter(self, cx, {});
+            e->propagate = false;
+        }
+        return;
+    }
+    if (ev->vk == KeyReturn || ev->vk == KeyTab || ev->vk == KeyApps ||
+        !KeyIsPrintable(ev->vk)) {
+        return;
+    }
+
+    if (ev->vk == KeySpace && self->filterLen == 0) {
+        return;
+    }
+
+    e->propagate = false;
+    e->keepChar = true;
 }
 
 void PopupMenuState::OnScroll(PopupMenuState* self, Ctx* cx,
@@ -113591,6 +113689,10 @@ PopupMenu* PopupMenu::CheckSide(Side s) {
     checkSide = s;
     return this;
 }
+PopupMenu* PopupMenu::Filterable(bool v) {
+    filterable = v;
+    return this;
+}
 PopupMenu* PopupMenu::ExternalLinkIcon(bool v) {
     externalLinkIcon = v;
     return this;
@@ -113625,6 +113727,55 @@ static void OnPopupLinkClick(PopupMenuState* state, Ctx* cx, const ClickEvent*,
     }
 
     PopupMenuDismissAll(state, cx);
+}
+
+static bool MenuItemMatches(const MenuItem& it, Str f) {
+    if (it.kind == MenuItemKind::Separator || it.kind == MenuItemKind::Label) {
+        return false;
+    }
+    if (it.label.s && StrContainsI(it.label, f)) {
+        return true;
+    }
+    if (it.submenu) {
+        for (const MenuItem& child : it.submenu->items) {
+            if (MenuItemMatches(child, f)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static Str MenuSubmenuFilter(const MenuItem& it, Str f) {
+    if (len(f) == 0 || (it.label.s && StrContainsI(it.label, f))) {
+        return {};
+    }
+    return f;
+}
+
+static El* PopupMenuFilterRow(Ctx* cx, Arena* a, Str f) {
+    const Theme& th = ThemeNow(cx->app);
+    float icon = UiIconPx(cx, UiSize::XSmall);
+    El* text = Div(a)->FlexRowDir(cx->app)->Flex1()->MinW(0)->ItemsCenter();
+    if (len(f) == 0) {
+        text->Child(
+            TextEl(a, StrL("Type to filter"))->Font(12)->Fg(th.mutedFg));
+    } else {
+        text->Child(TextEl(a, f)->Font(12)->Fg(th.foreground)->Truncate());
+        text->Child(
+            Div(a)->W(1)->H(Rems(cx, 0.875f))->Shrink0()->Bg(th.foreground));
+    }
+    El* row = Div(a)
+                  ->FlexRowDir(cx->app)
+                  ->W(kFill)
+                  ->H(Rems(cx, 1.5f))
+                  ->PadX(Rems(cx, 0.75f))
+                  ->Gap(Rems(cx, 0.375f))
+                  ->ItemsCenter()
+                  ->Child(IconEl(a, IconName::Search, icon)->Fg(th.mutedFg))
+                  ->Child(text);
+    return Div(a)->FlexCol()->W(kFill)->Child(row)->Child(
+        Div(a)->W(kFill)->H(1)->Bg(th.border));
 }
 
 static bool PopupMenuHasIcon(const MenuItem& item) {
@@ -113744,7 +113895,16 @@ static void PopupMenuScrollToChecked(PopupMenuState* s, Ctx* cx,
 El* PopupMenu::IntoEl() {
     const Theme& th = ThemeNow(cx->app);
     PopupMenuState* s = state.Get(cx);
-    int selected = s ? s->selected : -1;
+    bool rootFilter = filterable && s && !s->parent.IsValid();
+    Str f = rootFilter ? PopupMenuFilter(s) : filter;
+    bool filtering = len(f) > 0;
+    int nItems = len(items);
+    bool* shown = (bool*)Alloc(a, nItems + 1);
+    bool anyShown = false;
+    for (int k = 0; k < nItems; k++) {
+        shown[k] = !filtering || MenuItemMatches(items[k], f);
+        anyShown |= shown[k];
+    }
     int openSubmenu = s ? s->openSubmenu : -1;
 
     if (s) {
@@ -113821,18 +113981,29 @@ El* PopupMenu::IntoEl() {
 
     FocusHandle actionFocus = MenuActionFocus(s, cx, actionContext);
     PopupMenuBeginRows(s);
-    for (const MenuItem& it : items) {
+    int firstShown = -1;
+    for (int ri = 0; ri < nItems; ri++) {
+        const MenuItem& it = items[ri];
         PopupMenuRow row;
         row.clickable = it.kind != PopupMenuItem::Separator &&
-                        it.kind != PopupMenuItem::Label && !it.disabled;
+                        it.kind != PopupMenuItem::Label && !it.disabled &&
+                        shown[ri];
+        if (row.clickable && firstShown < 0) {
+            firstShown = ri;
+        }
         row.submenu = it.submenu != nullptr;
         if (it.submenu) {
             row.submenuState = it.submenu->state;
             row.submenuSelect = -1;
+            Str childFilter = MenuSubmenuFilter(it, f);
             for (int k = 0; k < len(it.submenu->items); k++) {
                 const MenuItem& child = it.submenu->items[k];
                 if (child.kind == MenuItemKind::Separator ||
                     child.kind == MenuItemKind::Label || child.disabled) {
+                    continue;
+                }
+                if (len(childFilter) > 0 &&
+                    !MenuItemMatches(child, childFilter)) {
                     continue;
                 }
                 row.submenuSelect = k;
@@ -113852,6 +114023,14 @@ El* PopupMenu::IntoEl() {
         PopupMenuAddRow(s, row);
     }
 
+    if (s && filtering) {
+        int sel = s->selected;
+        if (sel < 0 || sel >= len(s->rows) || !s->rows[sel].clickable) {
+            s->selected = firstShown;
+        }
+    }
+    int selected = s ? s->selected : -1;
+
     El* rows = Div(a)
                    ->Id(StrL("items"))
                    ->FlexCol()
@@ -113863,11 +114042,13 @@ El* PopupMenu::IntoEl() {
         if (maxH <= 0 && cx->win && cx->win->paint.viewH > 0) {
             heightCap = std::min(heightCap, cx->win->paint.viewH * 0.5f);
         }
-        PopupMenuScrollToChecked(s, cx, items);
+        if (!filtering) {
+            PopupMenuScrollToChecked(s, cx, items);
+        }
         int nRendered = 0;
         for (int k = 0; k < len(items); k++) {
-            if (items[k].kind == MenuItemKind::Separator && k + 1 == items
-                                                                         .len) {
+            if (!shown[k] || (items[k].kind == MenuItemKind::Separator &&
+                              k + 1 == items.len)) {
                 continue;
             }
             nRendered++;
@@ -113893,6 +114074,9 @@ El* PopupMenu::IntoEl() {
     int rendered = 0;
     for (const MenuItem& it : items) {
         i++;
+        if (!shown[i]) {
+            continue;
+        }
         if (it.kind == MenuItemKind::Separator) {
             if (i + 1 == len(items)) {
                 continue;
@@ -114038,6 +114222,7 @@ El* PopupMenu::IntoEl() {
             if (!it.submenu->actionContext && actionContext) {
                 it.submenu->actionContext = actionContext;
             }
+            it.submenu->filter = MenuSubmenuFilter(it, f);
             PopupMenuState* subState = it.submenu->state.Get(cx);
             if (subState && s) {
                 subState->parent = state;
@@ -114064,6 +114249,20 @@ El* PopupMenu::IntoEl() {
         }
         rendered++;
         rows->Child(row);
+    }
+    if (rootFilter) {
+        root->OnKeyDown(ListenTo(state, &PopupMenuState::OnFilterKey));
+        root->Child(PopupMenuFilterRow(cx, a, f));
+        if (!anyShown) {
+            rows->Child(Div(a)
+                            ->W(kFill)
+                            ->MinH(itemH)
+                            ->PadX(Rems(cx, 0.5f))
+                            ->ItemsCenter()
+                            ->Child(TextEl(a, StrL("No matches"))
+                                        ->Font(14)
+                                        ->Fg(th.mutedFg)));
+        }
     }
     root->Child(rows);
     return root;

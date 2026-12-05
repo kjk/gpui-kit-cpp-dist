@@ -4658,6 +4658,8 @@ struct KeyEvent {
     bool imeInProgress = false;
 
     bool propagate = true;
+
+    bool keepChar = false;
 };
 
 enum class CursorKind : uint8_t {
@@ -30834,6 +30836,9 @@ struct PopupMenuState {
 
     Vec<PopupMenuRow> rows;
 
+    char filter[64] = {};
+    int filterLen = 0;
+
     static void OnAction(PopupMenuState* self, Ctx* cx, const ActionEvent* ev);
 
     static void OnItemClick(PopupMenuState* self, Ctx* cx, const ClickEvent* ev,
@@ -30845,6 +30850,8 @@ struct PopupMenuState {
     static void OnSubmenuHover(PopupMenuState* self, Ctx* cx,
                                const HoverEvent* ev, int64_t ix);
     static void OnScroll(PopupMenuState* self, Ctx* cx, const ScrollEvent* ev);
+
+    static void OnFilterKey(PopupMenuState* self, Ctx* cx, const KeyEvent* ev);
 
     static void OnTriggerClick(PopupMenuState* self, Ctx* cx,
                                const ClickEvent* ev, int64_t wasOpen);
@@ -30875,6 +30882,10 @@ void PopupMenuEnterSubmenu(PopupMenuState* s, Ctx* cx, int ix);
 
 void PopupMenuBeginRows(PopupMenuState* s);
 void PopupMenuAddRow(PopupMenuState* s, const PopupMenuRow& row);
+
+Str PopupMenuFilter(const PopupMenuState* s);
+
+void PopupMenuSetFilter(PopupMenuState* s, Ctx* cx, Str filter);
 
 void PopupMenuConfirm(PopupMenuState* s, Ctx* cx, int ix,
                       const ClickEvent* ev = nullptr);
@@ -30963,6 +30974,9 @@ struct PopupMenu {
 
     const char* actionContext = nullptr;
 
+    bool filterable = false;
+    Str filter = {};
+
     static PopupMenu* New(Ctx* cx, Str id);
     static PopupMenu* New(Ctx* cx, Str id, Entity<PopupMenuState> state);
     PopupMenu* Menu(Str label, IconName icon = IconName::None);
@@ -30994,6 +31008,7 @@ struct PopupMenu {
     PopupMenu* CheckSide(Side s);
     PopupMenu* ActionContext(const char* ctx);
     PopupMenu* ExternalLinkIcon(bool v);
+    PopupMenu* Filterable(bool v = true);
     El* IntoEl();
 };
 
