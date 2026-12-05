@@ -41912,7 +41912,7 @@ int InputLayoutGutterMarks(const InputState* s, float originX, double originY,
 }
 
 static uint64_t FoldSignature(const InputState* s) {
-    uint64_t hash = 1469598103934665603ull;
+    uint64_t hash = 14695981039346656037ull;
     if (!s) {
         return hash;
     }
@@ -93211,7 +93211,7 @@ plot::Tooltip* ChartTooltipApply(const ChartTooltipContent& content,
 }
 
 void ChartAppear::SetKey(Str key) {
-    generation = Fnv1a64(14695981039346656037ull, key.s, (size_t)len(key));
+    generation = Fnv1a64(kFnv1aBasis64, key.s, (size_t)len(key));
 }
 
 uint32_t ChartCallerId(const Ctx* cx, const char* file, int line) {
@@ -96237,7 +96237,7 @@ static bool LayoutHashItem(uint64_t* h, const CommandItem& it) {
 
 static uint64_t ModelLayoutKey(const CommandEntry* entries, int n,
                                bool searchable, bool filterable) {
-    uint64_t h = 14695981039346656037ull;
+    uint64_t h = kFnv1aBasis64;
     uint8_t flags = (uint8_t)((searchable ? 1 : 0) | (filterable ? 2 : 0));
     LayoutHashBytes(&h, &flags, 1);
     LayoutHashBytes(&h, &n, (int)sizeof(n));
@@ -155541,7 +155541,7 @@ static void HashBool(uint64_t* h, bool v) {
 }
 
 static TempStr RevisionTemp(MenuSpec* const* specs, int count) {
-    uint64_t h = 14695981039346656037ull;
+    uint64_t h = kFnv1aBasis64;
     uint64_t n = (uint64_t)count;
     component_shell_lifecycle_menu_HashBytes(&h, &n, sizeof(n));
     for (int i = 0; i < count; i++) {
@@ -158337,7 +158337,7 @@ static El* component_shell_questionnaire_mod_MaterializeItem(MaterializeRequest*
 }
 
 struct Hasher {
-    uint64_t h = 1469598103934665603ull;
+    uint64_t h = kFnv1aBasis64;
 
     void Bytes(const void* data, size_t n) { h = Fnv1a64(h, data, n); }
     void U64(uint64_t v) { Bytes(&v, sizeof(v)); }
@@ -254217,7 +254217,7 @@ static uint64_t HashPixbuf(GdkPixbuf* pix) {
     int h = gdk_pixbuf_get_height(pix);
     int stride = gdk_pixbuf_get_rowstride(pix);
     const guint8* src = gdk_pixbuf_get_pixels(pix);
-    uint64_t hash = 1469598103934665603ull;
+    uint64_t hash = kFnv1aBasis64;
     hash ^= (uint64_t)w;
     hash *= 1099511628211ull;
     hash ^= (uint64_t)h;

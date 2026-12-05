@@ -9093,7 +9093,7 @@ bool TextMultiClickRangeIn(PaintCtx* ctx, float x, float y, int clickCount,
 int HashClickId(Str s);
 
 const uint32_t kFnv1aBasis32 = 2166136261u;
-const uint64_t kFnv1aBasis64 = 1469598103934665603ull;
+const uint64_t kFnv1aBasis64 = 14695981039346656037ull;
 uint32_t Fnv1a32(uint32_t h, const void* p, size_t n);
 uint64_t Fnv1a64(uint64_t h, const void* p, size_t n);
 
@@ -19350,7 +19350,7 @@ struct PathCaches {
 };
 
 struct ShapeKey {
-    uint64_t value = 1469598103934665603ull;
+    uint64_t value = 14695981039346656037ull;
 
     static ShapeKey New(uint64_t extra = 0) {
         ShapeKey key;
