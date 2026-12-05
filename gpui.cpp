@@ -63095,8 +63095,8 @@ void PopupMenuDismissAll(PopupMenuState* s, Ctx* cx) {
     }
 }
 
-void PopupMenuConfirm(PopupMenuState* s, Ctx* cx, int ix,
-                      const ClickEvent* ev) {
+static void PopupMenuRunRow(PopupMenuState* s, Ctx* cx, int ix,
+                            const ClickEvent* ev) {
 
     PopupMenuRow row = {};
     bool have = ix >= 0 && ix < len(s->rows);
@@ -63121,6 +63121,11 @@ void PopupMenuConfirm(PopupMenuState* s, Ctx* cx, int ix,
             WindowDispatchAction(cx->win, row.action, row.actionArg);
         }
     }
+}
+
+void PopupMenuConfirm(PopupMenuState* s, Ctx* cx, int ix,
+                      const ClickEvent* ev) {
+    PopupMenuRunRow(s, cx, ix, ev);
 
     PopupMenuDismissAll(s, cx);
 }
@@ -63416,6 +63421,10 @@ void PopupMenuState::OnFilterKey(PopupMenuState* self, Ctx* cx,
         if (ev->ch < 32 || ev->ch == 127) {
             return;
         }
+
+        if (ev->ch == ' ' && self->filterLen == 0) {
+            return;
+        }
         char buf[8];
         int n = Utf8Encode(buf, ev->ch);
         if (n > 0 && self->filterLen + n < (int)sizeof(self->filter)) {
@@ -63457,6 +63466,22 @@ void PopupMenuState::OnFilterKey(PopupMenuState* self, Ctx* cx,
     }
 
     if (ev->vk == KeySpace && self->filterLen == 0) {
+        PopupMenuState* t = self;
+        while (t->openSubmenu >= 0 && t->openSubmenu < len(t->rows)) {
+            PopupMenuState* child = t->rows[t->openSubmenu]
+                                        .submenuState.Get(cx);
+            if (!child || !child->open || child->selected < 0) {
+                break;
+            }
+            t = child;
+        }
+        int sel = t->selected;
+        if (sel >= 0 && sel < len(t->rows) && t->rows[sel].clickable &&
+            t->rows[sel].checkable) {
+            PopupMenuRunRow(t, cx, sel, nullptr);
+            e->propagate = false;
+            Notify(cx);
+        }
         return;
     }
 
@@ -114015,6 +114040,7 @@ El* PopupMenu::IntoEl() {
             firstShown = ri;
         }
         row.submenu = it.submenu != nullptr;
+        row.checkable = it.checkable && !it.submenu;
         if (it.submenu) {
             row.submenuState = it.submenu->state;
             row.submenuSelect = -1;

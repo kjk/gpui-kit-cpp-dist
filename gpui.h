@@ -30789,6 +30789,8 @@ struct PopupMenuState;
 struct PopupMenuRow {
     bool clickable = false;
     bool submenu = false;
+
+    bool checkable = false;
     bool link = false;
     Str href = {};
 
