@@ -16590,6 +16590,7 @@ struct InputDisplayMapRef {
 InputDisplayMapRef InputDisplayMap(const InputState* s);
 
 int InputWrapRowCount(InputDisplayMapRef map);
+void InputAutoGrowCatchUp(InputState* s, PaintCtx* ctx);
 
 uint64_t InputDisplayMapVersion(InputDisplayMapRef map);
 int InputDisplayRowCount(InputDisplayMapRef map);

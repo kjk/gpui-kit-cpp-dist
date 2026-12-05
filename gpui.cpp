@@ -48230,6 +48230,22 @@ static bool UpdateAutoGrowRows(InputState* s) {
     return s->mode.rows != before;
 }
 
+void InputAutoGrowCatchUp(InputState* s, PaintCtx* ctx) {
+    if (!s || !s->softWrap || s->mode.kind != LayoutModeKind::AutoGrow) {
+        return;
+    }
+    const InputWrapMap& wrap = s->wrap;
+    if (!wrap.valid || wrap.width <= 0 ||
+        (wrap.docVersion == s->docVersion && len(wrap.dirtyLines) == 0)) {
+        return;
+    }
+    WrapMapOf(s, ctx);
+    UpdateAutoGrowRows(s);
+    if (s->lastLineH > 0) {
+        s->contentH = DisplayRowDocY(s, InputLinesLen(s), s->lastLineH);
+    }
+}
+
 El* Textarea::New(Ctx* cx, InputState* state, const InputEditorStyle& projected,
                   bool lineNumbers) {
     Arena* a = cx->a;
@@ -52430,6 +52446,10 @@ bool InputReplaceTextInRange(InputState* s, App* app, Window* win,
     InputUpdateSearch(s);
     InputDismissTouchSelection(s, app, win);
     UpdateAutoGrowRows(s);
+
+    if (win) {
+        InputAutoGrowCatchUp(s, &win->paint);
+    }
 
     s->documentColorsDirty = true;
     s->semanticTokensDirty = true;
@@ -109247,6 +109267,9 @@ El* Textarea::IntoEl() {
         state->softWrap = softWrap;
         if (rows > 0 && state->mode.kind != LayoutModeKind::AutoGrow) {
             LayoutModeSetRows(&state->mode, rows);
+        }
+        if (cx->win && !LayoutInScratchPass()) {
+            InputAutoGrowCatchUp(state, &cx->win->paint);
         }
     }
 
