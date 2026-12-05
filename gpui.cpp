@@ -13211,7 +13211,8 @@ Bounds ElTextContentBounds(const El* e) {
         const Style& s = e->style;
         float left = s.pad.left + std::max(s.border, s.borderL);
         float right = s.pad.right + std::max(s.border, s.borderR);
-        float top = s.pad.top + std::max(s.border, s.borderT);
+        float top = s.pad.top + std::max(s.border, s.borderT) +
+                    e->lifecycle->inlineCodeDrop;
         float bottom = s.pad.bottom + std::max(s.border, s.borderB);
         box.x += left;
         box.y += top;
@@ -78985,6 +78986,57 @@ static void DecorateObjectProse(El* word, bool strike) {
     }
 }
 
+static float ElFirstBaseline(PaintCtx* ctx, const El* e) {
+    TextLayout* tl = ElTextLayout(ctx, e);
+    if (!tl) return -1.f;
+    float baseline = ElTextContentBounds(e).y + TextLayoutBaseline(tl);
+    TextLayoutRelease(tl);
+    return baseline;
+}
+
+static void CollectRowWords(El* e, ArenaVec<El*>* words) {
+    for (El* c = e->first; c; c = c->next) {
+        if (c->first) {
+            CollectRowWords(c, words);
+        } else if (len(c->text) > 0) {
+            words->Append(e->arena, c);
+        }
+    }
+}
+
+static void AlignInlineCodeRow(PaintCtx* ctx, El* row, void*) {
+    ArenaVec<El*> words;
+    CollectRowWords(row, &words);
+    for (int i = 0; i < words.len; i++) {
+        El* code = words[i];
+        if (!code->lifecycle || !code->lifecycle->inlineCodeBox) continue;
+        const El* word = nullptr;
+        for (int j = 0; j < words.len && !word; j++) {
+            const El* w = words[j];
+            bool isCode = w->lifecycle && w->lifecycle->inlineCodeBox;
+            if (!isCode && std::abs(w->Bounds().y - code->Bounds().y) < 0.5f) {
+                word = w;
+            }
+        }
+        if (!word) continue;
+        code->lifecycle->inlineCodeDrop = 0;
+        float target = ElFirstBaseline(ctx, word);
+        float own = ElFirstBaseline(ctx, code);
+        float drop = target - own;
+        if (target >= 0 && own >= 0 && drop > 0 &&
+            drop < ElTextContentBounds(code).h) {
+            code->lifecycle->inlineCodeDrop = drop;
+        }
+    }
+}
+
+static void ShapeInlineObjectRows(PaintCtx*, El* row, void*);
+
+static void ShapeObjectsAndAlignCode(PaintCtx* ctx, El* row, void* user) {
+    ShapeInlineObjectRows(ctx, row, user);
+    AlignInlineCodeRow(ctx, row, user);
+}
+
 static void ShapeInlineObjectRows(PaintCtx*, El* row, void*) {
 
     for (El** link = &row->first; *link;) {
@@ -79408,6 +79460,8 @@ El* TextView::Inline(MdNode* n, float font, Rgba color, int weight,
         if (code) {
             if (!w->lifecycle) w->lifecycle = ArenaNew<ElLifecycle>(a);
             w->lifecycle->inlineCodeBox = true;
+            row->prePaint = shapeAroundObjects ? &ShapeObjectsAndAlignCode
+                                               : &AlignInlineCodeRow;
         }
         if (wordRun) {
             SrcMark(w, wordRun->marks, wordRun->href);

@@ -5943,6 +5943,8 @@ struct ElLifecycle {
     bool inlineTextGroup = false;
     bool inlineCodeBox = false;
 
+    float inlineCodeDrop = 0;
+
     Listener onPinch;
 
     Listener onGesture;
