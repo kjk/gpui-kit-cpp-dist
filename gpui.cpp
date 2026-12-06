@@ -14205,6 +14205,8 @@ static void PaintElNodeInner(PaintCtx* ctx, El* e, bool skipOverlay) {
             TextHit th = ElTextHit(ctx, e, docOff);
             th.text = e->text;
             th.font = font;
+            th.weight = ElTextWeight(e);
+            th.lineH = e->style.lineHeight;
             th.maxW = e->laidMaxW > 0 ? e->laidMaxW : e->w;
             th.wrap = e->style.wrap;
             th.align = ElTextAlign(e);
@@ -14951,7 +14953,7 @@ static int TextHitLocal(PaintCtx* ctx, const TextHit* h, Point rel) {
     }
     int local =
         TextIndexAt(ctx, h->text, h->font, h->maxW > 0 ? h->maxW : h->bounds.w,
-                    h->wrap, rel.x, rel.y, false, 0, h->align);
+                    h->wrap, rel.x, rel.y, h->weight, h->lineH, h->align);
     local = ClampI(local, 0, len(h->text));
     return local;
 }
@@ -14963,7 +14965,8 @@ Bounds TextHitCaretBounds(PaintCtx* ctx, const TextHit& hit, int offset,
             ? ElTextLayout(ctx, hit.highlightedElement)
             : TextMeasLayout(ctx, hit.text, hit.font,
                              hit.maxW > 0 ? hit.maxW : hit.bounds.w, hit.wrap,
-                             0, 0, nullptr, nullptr, hit.align);
+                             hit.weight, hit.lineH, nullptr, nullptr,
+                             hit.align);
     float x = 0, y = 0, height = 0;
     bool measured =
         layout && TextLayoutPointAt(layout, hit.text, hit.wrap, offset, &x, &y,
@@ -15068,8 +15071,8 @@ bool TextMultiClickRangeIn(PaintCtx* ctx, float x, float y, int clickCount,
         h->highlightedElement
             ? ElTextLayout(ctx, h->highlightedElement)
             : TextMeasLayout(ctx, h->text, h->font,
-                             h->maxW > 0 ? h->maxW : h->bounds.w, h->wrap, 0, 0,
-                             nullptr, nullptr, h->align);
+                             h->maxW > 0 ? h->maxW : h->bounds.w, h->wrap,
+                             h->weight, h->lineH, nullptr, nullptr, h->align);
     if (layout) {
 
         if (clickCount == 2) {

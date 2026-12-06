@@ -6827,6 +6827,9 @@ struct TextHit {
     Bounds contentMask = {};
     Str text;
     float font = 14;
+
+    uint16_t weight = 0;
+    float lineH = 0;
     float maxW = 0;
     bool wrap = false;
 
