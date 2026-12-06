@@ -8593,6 +8593,9 @@ enum class InputAction : uint8_t {
     MoveToNextWord,
     MovePageUp,
     MovePageDown,
+
+    ScrollLineUp,
+    ScrollLineDown,
     SelectLeft,
     SelectRight,
     SelectUp,
@@ -8626,9 +8629,13 @@ enum class InputAction : uint8_t {
     Outdent,
     Copy,
     Cut,
+
+    CutOrDelete,
     Paste,
     Undo,
     Redo,
+
+    ShowContextMenu,
 
     Search,
     Replace,
@@ -16790,6 +16797,10 @@ uint32_t SelectToStart();
 uint32_t SelectToStartOfLine();
 uint32_t SelectUp();
 uint32_t Undo();
+uint32_t CutOrDelete();
+uint32_t ScrollLineDown();
+uint32_t ScrollLineUp();
+uint32_t ShowContextMenu();
 uint32_t Enter();
 uint32_t ToggleCodeActions();
 uint32_t ShowCompletions();
