@@ -8594,6 +8594,9 @@ enum class InputAction : uint8_t {
     SelectRight,
     SelectUp,
     SelectDown,
+
+    SelectPageUp,
+    SelectPageDown,
     SelectAll,
     SelectToStart,
     SelectToEnd,
@@ -16770,6 +16773,8 @@ uint32_t ReplaceNext();
 uint32_t Search();
 uint32_t SelectAll();
 uint32_t SelectDown();
+uint32_t SelectPageDown();
+uint32_t SelectPageUp();
 uint32_t SelectLeft();
 uint32_t SelectRight();
 uint32_t SelectToEnd();
