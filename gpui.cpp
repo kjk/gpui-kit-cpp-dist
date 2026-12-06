@@ -48421,8 +48421,9 @@ El* Textarea::New(Ctx* cx, InputState* state, const InputEditorStyle& projected,
 
         MeasureTokenWidths(cx, state, style, font, lineH, textW);
         if (state->softWrap) {
+
             InputUpdateWrapMap(state, cx->win ? &cx->win->paint : nullptr,
-                               textW, font, InputFontWord(style));
+                               textW, font, bodyWord);
             state->wrap.measuredWidth = colW;
             wrap = WrapMapOf(state, cx->win ? &cx->win->paint : nullptr) !=
                    nullptr;
