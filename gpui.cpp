@@ -78907,6 +78907,8 @@ static void ApplyTextForeground(Arena* a, El* t, Str text, int leafOffset,
             break;
         }
         if (win >= 0) {
+
+            spans[ns] = TextSpan{};
             spans[ns].lo = at;
             spans[ns].hi = hi;
             spans[ns].color = clipped[win].color;
@@ -82725,7 +82727,7 @@ static void SurfaceCustomPainted(PaintCtx* ctx, El* element, void* data) {
     Bounds bounds = element->Bounds();
     WinSize size = ctx->window ? WindowSize(ctx->window) : WinSize{};
     Bounds visible = managed->reveal.hasMask ? managed->reveal.mask
-                     : ctx->hasHitMask       ? ctx->hitMask
+                     : ctx->hasHitMask ? ctx->hitMask
                                        : Bounds{0, 0, size.dipW, size.dipH};
     float slack = 0.5f;
     bool inside = bounds.y >= visible.y - slack &&
@@ -130607,7 +130609,7 @@ El* DataTable::BuildEl() {
         scrollPane->Child(
             delegateEmpty ? delegateEmpty
             : empty       ? empty
-                          : Div(a)
+                    : Div(a)
                           ->FlexCol()
                           ->W(kFill)
                           ->H(viewH > 0 ? viewH : 160)
@@ -160227,7 +160229,7 @@ static bool component_shell_settings_mod_ConstructText(PayloadBuild* build, cons
         len(StrTrim(args[0].string)) == 0) {
         return build
             ->Fail(Which == 0   ? StrL("SettingItem expects non-empty "
-                                         "title")
+                                       "title")
                    : Which == 1 ? StrL("SettingPage expects non-empty "
                                        "title")
                                 : StrL("Settings expects non-empty id"));

@@ -236,7 +236,7 @@ authorization of the copyright holder.
 
 ## This copy
 
-Amalgamated from gpui-kit-cpp [`50ef80b8698f5c7ff6e026a875ff09956d6423cc`](https://github.com/kjk/gpui-kit-cpp/commit/50ef80b8698f5c7ff6e026a875ff09956d6423cc).
+Amalgamated from gpui-kit-cpp [`2671a3302ce2a4c6e7f1771ab844941d477d0c92`](https://github.com/kjk/gpui-kit-cpp/commit/2671a3302ce2a4c6e7f1771ab844941d477d0c92).
 
-[What has changed in gpui-kit-cpp since](https://github.com/kjk/gpui-kit-cpp/compare/50ef80b8698f5c7ff6e026a875ff09956d6423cc...main)
+[What has changed in gpui-kit-cpp since](https://github.com/kjk/gpui-kit-cpp/compare/2671a3302ce2a4c6e7f1771ab844941d477d0c92...main)
 shows every commit this copy is behind by; if that page is empty, it is current.
