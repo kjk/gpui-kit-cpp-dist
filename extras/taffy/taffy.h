@@ -3356,6 +3356,8 @@ struct Style {
     float flexGrow = 0.0f;
     float flexShrink = 1.0f;
 
+    float flexHangEnd = 0.0f;
+
     Slice<GridTemplateComponent> gridTemplateRows;
     Slice<GridTemplateComponent> gridTemplateColumns;
     Slice<TrackSizingFunction> gridAutoRows;

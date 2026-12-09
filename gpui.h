@@ -3394,6 +3394,8 @@ struct Style {
     float flexGrow = 0.0f;
     float flexShrink = 1.0f;
 
+    float flexHangEnd = 0.0f;
+
     Slice<GridTemplateComponent> gridTemplateRows;
     Slice<GridTemplateComponent> gridTemplateColumns;
     Slice<TrackSizingFunction> gridAutoRows;
@@ -6169,6 +6171,9 @@ struct ElLifecycle {
     bool inlineTextGroup = false;
     bool inlineImageGroup = false;
     bool inlineCodeBox = false;
+
+    bool inlineHangSpaces = false;
+    float inlineHangEnd = 0;
 
     float inlineCodeDrop = 0;
     float inlineScriptShiftEm = 0;

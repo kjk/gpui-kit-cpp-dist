@@ -10620,6 +10620,8 @@ struct FlexItem {
     float flexShrink = 0.0f;
     float flexGrow = 0.0f;
 
+    float hangEnd = 0.0f;
+
     bool flexBasisIsDefinite = false;
 
     float resolvedMinimumMainSize = 0.0f;
@@ -10919,6 +10921,7 @@ void GenerateAnonymousFlexItems(TaffyTree* tree, NodeId node, int childCount,
         item.scrollbarWidth = cs.scrollbarWidth;
         item.flexGrow = cs.flexGrow;
         item.flexShrink = cs.flexShrink;
+        item.hangEnd = cs.flexHangEnd > 0 ? cs.flexHangEnd : 0.0f;
         VecAppend(*flexItems, item);
     }
 }
@@ -11187,7 +11190,8 @@ void CollectFlexLines(const AlgoConstants& c, SizeAvail availableSpace,
             float gapContribution = idx == start ? 0.0f : mainAxisGap;
             lineLength +=
                 Main(items[idx].hypotheticalOuterSize, c.dir) + gapContribution;
-            if (lineLength > limit && idx != start) {
+
+            if (lineLength - items[idx].hangEnd > limit && idx != start) {
                 index = idx;
                 break;
             }
@@ -11500,6 +11504,10 @@ void DetermineContainerMainSize(TaffyTree* tree, SizeAvail availableSpace,
     SetMain(&c->nodeInnerSize, dir, Some(innerMainSize));
 }
 
+static float LineHangEnd(const FlexLine& line) {
+    return line.count > 0 ? line.items[line.count - 1].hangEnd : 0.0f;
+}
+
 void ResolveFlexibleLengths(FlexLine* line, const AlgoConstants& c) {
     FlexDirection dir = c.dir;
     float totalMainAxisGap = SumAxisGaps(Main(c.gap, dir), line->count);
@@ -11512,7 +11520,8 @@ void ResolveFlexibleLengths(FlexLine* line, const AlgoConstants& c) {
     float usedFlexFactor = totalMainAxisGap + totalHypotheticalOuterMainSize;
     float innerMain = UnwrapOr(Main(c.nodeInnerSize, dir), 0.0f);
     bool growing = usedFlexFactor < innerMain;
-    bool shrinking = usedFlexFactor > innerMain;
+
+    bool shrinking = usedFlexFactor - LineHangEnd(*line) > innerMain;
     bool exactlySized = !growing && !shrinking;
 
     for (int i = 0; i < line->count; i++) {
@@ -11939,6 +11948,10 @@ void DistributeRemainingFreeSpace(Vec<FlexLine>* lines,
             usedSpace += Main(line.items[i].outerTargetSize, dir);
         }
         float freeSpace = Main(c.innerContainerSize, dir) - usedSpace;
+
+        if (freeSpace < 0 && -freeSpace <= LineHangEnd(line)) {
+            freeSpace = 0;
+        }
 
         int numAutoMargins = 0;
         for (int i = 0; i < line.count; i++) {
@@ -18865,6 +18878,7 @@ bool operator==(const Style& a, const Style& b) {
            a.flexBasis == b.flexBasis &&
            SameFloatBits(a.flexGrow, b.flexGrow) &&
            SameFloatBits(a.flexShrink, b.flexShrink) &&
+           SameFloatBits(a.flexHangEnd, b.flexHangEnd) &&
 
            SameSlice(a.gridTemplateRows, b.gridTemplateRows) &&
            SameSlice(a.gridTemplateColumns, b.gridTemplateColumns) &&
