@@ -174,6 +174,7 @@ void StrCopyZ(char* dst, int cap, const char* src);
 
 bool PlatDirExists(const char* path);
 bool PlatFileExists(const char* path);
+bool PlatFileIsRegular(const char* path);
 void PlatGetCwd(char* out, int cap);
 bool PlatCanonicalPath(const char* path, char* out, int cap);
 void PlatGetExeDir(char* out, int cap);
@@ -203,7 +204,8 @@ struct DirEntry {
     uint64_t modified = 0;
 };
 
-int PlatListDir(const char* dir, DirEntry* out, int max);
+int PlatListDir(const char* dir, DirEntry* out, int max,
+                bool* failed = nullptr);
 int PlatCoreCount();
 bool PlatSelfUsage(uint64_t* cpu100ns, uint64_t* memBytes);
 
@@ -215,6 +217,8 @@ struct PlatFacts {
     bool secondaryIsCommand = false;
 
     bool wordDeleteStopsAtWhitespace = true;
+
+    bool plainVerticalMoveReachesEdge = false;
 
     bool showsWindowControls = true;
 
@@ -232,6 +236,8 @@ struct PlatFacts {
 
     bool autoHideScrollbars = true;
     const char* monoFontName = "DejaVu Sans Mono";
+    const char* monoFontAlternates[4] = {"Noto Sans Mono", "Liberation Mono",
+                                         "Ubuntu Mono", nullptr};
 
     const char* shellDataDir = "/.local/share";
 
@@ -259,6 +265,7 @@ bool PlatPathsCaseFold();
 bool PlatIsWindows();
 bool PlatSecondaryIsCommand();
 bool PlatWordDeleteStopsAtWhitespace();
+bool PlatPlainVerticalMoveReachesEdge();
 bool PlatShowsWindowControls();
 bool PlatTitleBarCloseIsElement();
 float PlatCaretWidth();
@@ -267,6 +274,7 @@ bool PlatCleanOnEscape();
 bool PlatScrollBounceTouch();
 bool PlatOverscrollPhaselessStops();
 const char* PlatMonoFontName();
+const char* const* PlatMonoFontAlternates();
 const char* PlatShellDataDir();
 const char* PlatShellPlatformName();
 bool PlatBlockSelectUsesControl();

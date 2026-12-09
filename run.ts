@@ -532,35 +532,35 @@ function findDebugger(want: "any" | DebuggerKind, plat: Platform, exe: string, a
 /** Spec we port: crates/base, crates/component, crates/story, crates/webview, crates/shell, crates/component-shell, examples. */
 export const gpuiComponent = {
   repo: "https://github.com/longbridge/gpui-kit",
-  sha: "0bb3783e634b107c289add39423adf2584977113",
-  date: "2026-11-26",
-  subject: "theme: Probe the UI font after init's update, not inside it (#4157)",
+  sha: "6f1aca47d92c741be3b980a7b879e58035e0abad",
+  date: "2026-12-08",
+  subject: "text: Walk wrapped rows instead of every character when projecting a selection (#4423)",
   crates: {
-    "gpui-kit": "0.11.0",
-    "gpui-base": "0.11.0",
-    "gpui-component": "0.11.0",
-    "gpui-component-story": "0.11.0",
-    "gpui-webview": "0.11.0",
-    "gpui-shell": "0.11.0",
+    "gpui-kit": "0.13.0",
+    "gpui-base": "0.13.0",
+    "gpui-component": "0.13.0",
+    "gpui-component-story": "0.13.0",
+    "gpui-webview": "0.13.0",
+    "gpui-shell": "0.13.0",
   },
   dir: ".work/gpui-component",
 } as const;
 
 /**
- * Zed reference snapshot recorded in gpui-pre 0.3.14's package metadata.
+ * Zed reference snapshot recorded in gpui-pre 0.3.16's package metadata.
  * Cargo.lock now resolves registry packages rather than a Zed git source.
  */
 export const zedGpui = {
   repo: "https://github.com/zed-industries/zed",
-  sha: "f126950f9d3b62666f97437ae5d4ccac2272c4db",
-  date: "2026-11-22",
-  subject: "Stop two clients from fighting over one remote server (#67336)",
+  sha: "344bcda06a42124147911e689684d48a8853ef6b",
+  date: "2026-12-06",
+  subject: "context_server: Send notifications/cancelled when request times out (#67919)",
   crates: {
-    "gpui-pre": "0.3.14",
-    "gpui-pre-platform": "0.3.14",
-    "gpui-pre-macros": "0.3.14",
+    "gpui-pre": "0.3.16",
+    "gpui-pre-platform": "0.3.16",
+    "gpui-pre-macros": "0.3.16",
   },
-  lock: "registry+https://github.com/rust-lang/crates.io-index#gpui-pre@0.3.14",
+  lock: "registry+https://github.com/rust-lang/crates.io-index#gpui-pre@0.3.16",
 } as const;
 
 /**
@@ -571,8 +571,8 @@ export const zedGpui = {
  */
 export const taffy = {
   repo: "https://github.com/DioxusLabs/taffy",
-  version: "0.15.0",
-  crateSha256: "3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa",
+  version: "0.16.1",
+  crateSha256: "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b",
   dir: "src/taffy",
 } as const;
 

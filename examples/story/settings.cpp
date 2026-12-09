@@ -64,9 +64,34 @@ struct SettingsStory {
     Entity<component::SearchableListState> fontFamily = {};
     Entity<component::SearchableListState> groupVariant = {};
     Entity<component::SearchableListState> groupSize = {};
+    Entity<component::SettingsState> settings = {};
     bool seeded = false;
 
     static El* Render(SettingsStory* self, Ctx* cx);
+
+    static void OpenFont(SettingsStory* self, Ctx* cx, const ClickEvent*) {
+        if (auto* state = self->settings.Get(cx)) {
+            state->SetSelectedIndex({0, 1}, cx);
+        }
+    }
+
+    static void RevealLineHeight(SettingsStory* self, Ctx* cx,
+                                 const ClickEvent*) {
+        if (auto* state = self->settings.Get(cx))
+            state->RevealItem(StrL("line-height"), cx);
+    }
+
+    static void RevealAutoUpdate(SettingsStory* self, Ctx* cx,
+                                 const ClickEvent*) {
+        if (auto* state = self->settings.Get(cx))
+            state->RevealItem(StrL("auto-update"), cx);
+    }
+
+    static void SearchUpdate(SettingsStory* self, Ctx* cx, const ClickEvent*) {
+        if (auto* state = self->settings.Get(cx)) {
+            state->SetQuery(StrL("update"), cx);
+        }
+    }
 };
 
 static void OpenUrlAt(SettingsStory*, Ctx*, const ClickEvent*, int64_t ix) {
@@ -124,6 +149,7 @@ El* SettingsStory::Render(SettingsStory* self, Ctx* cx) {
             EntityNewState<component::SearchableListState>(cx->app);
         self->groupSize =
             EntityNewState<component::SearchableListState>(cx->app);
+        self->settings = component::SettingsState::New(cx->app);
         if (auto* st = self->fontFamily.Get(cx)) {
             component::SearchableListSelectOnly(st, 0);
         }
@@ -142,6 +168,7 @@ El* SettingsStory::Render(SettingsStory* self, Ctx* cx) {
 
     // SettingsStory::paddings() is 0: the Settings fills the story's pane.
     component::Settings* s = component::Settings::New(cx, StrL("app-settings"))
+                                 ->State(self->settings)
                                  ->WithSize(size)
                                  ->WithGroupVariant(variant);
 
@@ -204,6 +231,7 @@ El* SettingsStory::Render(SettingsStory* self, Ctx* cx) {
          StrL("Line Height"),
          StrL(
              "Adjust the line height for better readability between 8 and 32."))
+        ->ItemId(StrL("line-height"))
         ->NumberField(StrL("12"), {8, 32, 1}, StrL("12"))
         ->Disabled(disabled);
 
@@ -285,6 +313,7 @@ El* SettingsStory::Render(SettingsStory* self, Ctx* cx) {
         ->Disabled(disabled);
     s->Item(StrL("Auto Update"),
             StrL("Automatically download and install updates."))
+        ->ItemId(StrL("auto-update"))
         ->SwitchField(&self->autoUpdate, true, true)
         ->Disabled(disabled);
 
@@ -329,7 +358,47 @@ El* SettingsStory::Render(SettingsStory* self, Ctx* cx) {
             OpenUrlButton(cx, StrL("open-url-site"), StrL("Website..."),
                           kUrlWebsite, size));
 
-    return s->IntoEl();
+    const Str pages[] = {StrL("General"), StrL("Software Update"),
+                         StrL("About")};
+    const auto* state = self->settings.Get(cx);
+    int index = state ? state->SelectedIndex().pageIx : 0;
+    Str shown = pages[index >= 0 && index < dimofi(pages) ? index : 0];
+    El* actions =
+        HFlex(a)
+            ->Gap(Rems(cx, 0.5f))
+            ->Pad(Rems(cx, 0.5f))
+            ->BorderB(1, th.border)
+            ->Child(component::Button::New(cx, StrL("open-font"))
+                        ->WithSize(UiSize::Small)
+                        ->Outline()
+                        ->Label(StrL("Open General › Font"))
+                        ->OnClick(Listen(cx, &SettingsStory::OpenFont))
+                        ->IntoEl())
+            ->Child(component::Button::New(cx, StrL("reveal-line-height"))
+                        ->WithSize(UiSize::Small)
+                        ->Outline()
+                        ->Label(StrL("Reveal Line Height"))
+                        ->OnClick(Listen(cx, &SettingsStory::RevealLineHeight))
+                        ->IntoEl())
+            ->Child(component::Button::New(cx, StrL("reveal-auto-update"))
+                        ->WithSize(UiSize::Small)
+                        ->Outline()
+                        ->Label(StrL("Reveal Auto Update"))
+                        ->OnClick(Listen(cx, &SettingsStory::RevealAutoUpdate))
+                        ->IntoEl())
+            ->Child(component::Button::New(cx, StrL("search-update"))
+                        ->WithSize(UiSize::Small)
+                        ->Outline()
+                        ->Label(StrL("Search \"update\""))
+                        ->OnClick(Listen(cx, &SettingsStory::SearchUpdate))
+                        ->IntoEl())
+            ->Child(
+                component::Label::New(cx, StrDup(a, fmt("Showing: %s", shown)))
+                    ->Font(14)
+                    ->IntoEl()
+                    ->Fg(th.mutedFg));
+    return VFlex(a)->SizeFull()->Child(actions)->Child(
+        Div(a)->Flex1()->MinH(0)->Child(s->IntoEl()));
 }
 
 STORY_PAGE(StorySettings, SettingsStory);

@@ -2200,6 +2200,9 @@ bool PlatSecondaryIsCommand() {
 bool PlatWordDeleteStopsAtWhitespace() {
     return kPlatFacts.wordDeleteStopsAtWhitespace;
 }
+bool PlatPlainVerticalMoveReachesEdge() {
+    return kPlatFacts.plainVerticalMoveReachesEdge;
+}
 bool PlatShowsWindowControls() {
     return kPlatFacts.showsWindowControls;
 }
@@ -2223,6 +2226,9 @@ bool PlatOverscrollPhaselessStops() {
 }
 const char* PlatMonoFontName() {
     return kPlatFacts.monoFontName;
+}
+const char* const* PlatMonoFontAlternates() {
+    return kPlatFacts.monoFontAlternates;
 }
 const char* PlatShellDataDir() {
     return kPlatFacts.shellDataDir;
@@ -8730,6 +8736,8 @@ struct BfcSlot {
     float y = 0.0f;
     float borderWidth = 0.0f;
     float stretchWidth = 0.0f;
+
+    float height = INFINITY;
 };
 
 struct PlacedFloatedBox {
@@ -8744,10 +8752,10 @@ struct PlacedFloatedBox {
 static constexpr float kFitTolerance = 0.001f;
 
 static bool FloatFitsHorizontally(float width, FloatDirection direction,
-                                  float bfcWidth, const float floatInsets[2],
-                                  const float cbInsets[2]) {
-    int lead = (int)direction;
-    int trail = 1 - lead;
+                                  float bfcWidth, FloatInsets floatInsets,
+                                  FloatInsets cbInsets) {
+    FloatDirection lead = direction;
+    FloatDirection trail = OppositeFloatDirection(lead);
     float xInset = F32Max(floatInsets[lead], cbInsets[lead]);
     bool fitsOpposite =
         floatInsets[trail] == 0.0f ||
@@ -8761,38 +8769,45 @@ static bool FloatFitsHorizontally(float width, FloatDirection direction,
 struct Segment {
     float yStart = 0.0f;
     float yEnd = 0.0f;
-
-    float insets[2] = {0.0f, 0.0f};
+    FloatInsets insets;
 
     bool hasFloat[2] = {false, false};
 
     bool FitsFloatWidth(SizeF floatedBox, FloatDirection direction,
-                        float bfcWidth, const float cbInsets[2]) const {
+                        float bfcWidth, FloatInsets cbInsets) const {
         return FloatFitsHorizontally(floatedBox.w, direction, bfcWidth, insets,
                                      cbInsets);
     }
     bool Contains(float y) const { return y >= yStart && y < yEnd; }
+
+    void UnionInsets(const Segment& other) {
+        insets = insets.Max(other.insets);
+        hasFloat[0] = hasFloat[0] || other.hasFloat[0];
+        hasFloat[1] = hasFloat[1] || other.hasFloat[1];
+    }
+
+    bool IsNarrowerThan(const Segment& other) const {
+        return insets.left > other.insets.left ||
+               insets.right > other.insets.right ||
+               (hasFloat[0] && !other.hasFloat[0]) ||
+               (hasFloat[1] && !other.hasFloat[1]);
+    }
 };
 
 struct FloatFitter {
     float bfcWidth = 0.0f;
     double slotHeight = 0.0;
-    float floatInsets[2] = {0.0f, 0.0f};
-    float cbInsets[2] = {0.0f, 0.0f};
+    FloatInsets floatInsets;
+    FloatInsets cbInsets;
 
-    FloatFitter(float bfcWidth_, float slotHeight_, const float in[2])
-        : bfcWidth(bfcWidth_), slotHeight((double)slotHeight_) {
-        cbInsets[0] = in[0];
-        cbInsets[1] = in[1];
-    }
+    FloatFitter(float bfcWidth_, float slotHeight_, FloatInsets in)
+        : bfcWidth(bfcWidth_), slotHeight((double)slotHeight_), cbInsets(in) {}
 
-    void UnionInsets(const float other[2]) {
-        floatInsets[0] = F32Max(floatInsets[0], other[0]);
-        floatInsets[1] = F32Max(floatInsets[1], other[1]);
+    void UnionInsets(FloatInsets other) {
+        floatInsets = floatInsets.Max(other);
     }
     float PlacedInset(FloatDirection direction) const {
-        int lead = (int)direction;
-        return F32Max(floatInsets[lead], cbInsets[lead]);
+        return F32Max(floatInsets[direction], cbInsets[direction]);
     }
     bool FitsHorizontally(float width, FloatDirection direction) const {
         return FloatFitsHorizontally(width, direction, bfcWidth, floatInsets,
@@ -8824,7 +8839,7 @@ struct FloatContext {
     Optf floatCeiling = None();
 
     float LastSegmentEnd() const {
-        return len(segments) > 0 ? segments[len(segments) - 1].yEnd : 0.0f;
+        return len(segments) > 0 ? segments[len(segments) - 1].yEnd : -INFINITY;
     }
 
     bool HasActiveFloats(float minY) const {
@@ -8835,8 +8850,7 @@ struct FloatContext {
 
     void SubdivideSegment(int idx, float divideAtY) {
         Segment newSegment;
-        newSegment.insets[0] = segments[idx].insets[0];
-        newSegment.insets[1] = segments[idx].insets[1];
+        newSegment.insets = segments[idx].insets;
         newSegment.hasFloat[0] = segments[idx].hasFloat[0];
         newSegment.hasFloat[1] = segments[idx].hasFloat[1];
         newSegment.yStart = divideAtY;
@@ -8853,12 +8867,12 @@ struct FloatContext {
     }
 
     PlacedFloatedBox PlaceFloatedBoxInner(SizeF floatedBox, float minY,
-                                          const float containingBlockInsets[2],
+                                          FloatInsets containingBlockInsets,
                                           FloatDirection direction,
                                           Clear clear);
 
     PointF PlaceFloatedBox(SizeF floatedBox, float minY,
-                           const float containingBlockInsets[2],
+                           FloatInsets containingBlockInsets,
                            FloatDirection direction, Clear clear) {
         hasFloats = true;
         PlacedFloatedBox placed = PlaceFloatedBoxInner(
@@ -8930,16 +8944,16 @@ struct FloatContext {
         return len(segments);
     }
 
-    ContentSlot FindContentSlot(float minY,
-                                const float containingBlockInsets[2],
-                                Clear clear, int after) const;
-    BfcSlot FindBfcSlot(float minY, const float containingBlockInsets[2],
-                        const float margins[2], Direction direction,
-                        Clear clear, int after) const;
+    ContentSlot FindContentSlot(float minY, float height,
+                                FloatInsets containingBlockInsets, Clear clear,
+                                int after) const;
+    BfcSlot FindBfcSlot(float minY, float minHeight,
+                        FloatInsets containingBlockInsets, FloatInsets margins,
+                        Direction direction, Clear clear, int after) const;
 };
 
 PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
-    SizeF floatedBox, float minY, const float containingBlockInsets[2],
+    SizeF floatedBox, float minY, FloatInsets containingBlockInsets,
     FloatDirection direction, Clear clear) {
     int slot = (int)direction;
 
@@ -8986,14 +9000,14 @@ PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
     bool haveEnd = false;
     int foundStart = 0;
     int foundEnd = 0;
-    float placedInset = containingBlockInsets[slot];
+    float placedInset = containingBlockInsets[direction];
 
     while (true) {
 
         if (startIdx >= len(segments)) {
             haveStart = false;
             haveEnd = false;
-            placedInset = containingBlockInsets[slot];
+            placedInset = containingBlockInsets[direction];
             break;
         }
 
@@ -9058,11 +9072,8 @@ PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
     out.y = startY;
     out.xInset = placedInset;
 
-    if (floatedBox.h == 0.0f) {
-        return out;
-    }
-
     if (!haveStart) {
+
         float lastYEnd = LastSegmentEnd();
         if (startY > lastYEnd) {
             Segment gap;
@@ -9074,9 +9085,8 @@ PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
         Segment seg;
         seg.yStart = newStartY;
         seg.yEnd = newStartY + floatedBox.h;
-        seg.insets[0] = containingBlockInsets[0];
-        seg.insets[1] = containingBlockInsets[1];
-        seg.insets[slot] += floatedBox.w;
+        seg.insets = containingBlockInsets;
+        seg.insets[direction] += floatedBox.w;
         seg.hasFloat[slot] = true;
         VecAppend(segments, seg);
 
@@ -9084,7 +9094,7 @@ PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
         UpdateLastPlacedFloat(direction, {si, si + 1});
 
         out.y = newStartY;
-        out.xInset = containingBlockInsets[slot];
+        out.xInset = containingBlockInsets[direction];
         return out;
     }
 
@@ -9098,14 +9108,25 @@ PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
         }
     }
 
+    if (floatedBox.h == 0.0f) {
+        Segment point = segments[si];
+        point.yStart = startY;
+        point.yEnd = startY;
+        VecInsertAt(segments, si, point);
+        haveEnd = true;
+        foundEnd = si;
+    }
+
     int ei;
     if (!haveEnd) {
         float lastYEnd = LastSegmentEnd();
-        if (minY > lastYEnd) {
-            Segment gap;
-            gap.yStart = lastYEnd;
-            gap.yEnd = minY;
-            VecAppend(segments, gap);
+        float endY = startY + floatedBox.h;
+        if (endY > lastYEnd) {
+            Segment tail;
+            tail.yStart = lastYEnd;
+            tail.yEnd = endY;
+            tail.insets = containingBlockInsets;
+            VecAppend(segments, tail);
         }
         ei = len(segments) - 1;
     } else {
@@ -9121,7 +9142,7 @@ PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
 
     float placedInsetPlusWidth = placedInset + floatedBox.w;
     for (int i = si; i <= ei && i < len(segments); i++) {
-        segments[i].insets[slot] = placedInsetPlusWidth;
+        segments[i].insets[direction] = placedInsetPlusWidth;
         segments[i].hasFloat[slot] = true;
     }
 
@@ -9129,15 +9150,15 @@ PlacedFloatedBox FloatContext::PlaceFloatedBoxInner(
     return out;
 }
 
-ContentSlot FloatContext::FindContentSlot(float minY,
-                                          const float containingBlockInsets[2],
+ContentSlot FloatContext::FindContentSlot(float minY, float height,
+                                          FloatInsets containingBlockInsets,
                                           Clear clear, int after) const {
     ContentSlot fallback;
     fallback.segmentId = -1;
-    fallback.x = containingBlockInsets[0];
+    fallback.x = containingBlockInsets.left;
     fallback.y = minY;
-    fallback.width =
-        availableWidth - containingBlockInsets[0] - containingBlockInsets[1];
+    fallback.width = availableWidth - containingBlockInsets.left -
+                     containingBlockInsets.right;
     fallback.height = INFINITY;
 
     if (!HasActiveFloats(minY)) {
@@ -9150,26 +9171,43 @@ ContentSlot FloatContext::FindContentSlot(float minY,
     }
 
     const Segment& segment = segments[startIdx];
-    float insetLeft = F32Max(segment.insets[0], containingBlockInsets[0]);
-    float insetRight = F32Max(segment.insets[1], containingBlockInsets[1]);
+    float y = F32Max(segment.yStart, minY);
+    float endY = y + height;
+    float insetLeft = F32Max(segment.insets.left, containingBlockInsets.left);
+    float insetRight =
+        F32Max(segment.insets.right, containingBlockInsets.right);
+
+    float slotHeight = INFINITY;
+    for (int i = startIdx + 1; i < len(segments); i++) {
+        const Segment& next = segments[i];
+        if (next.yStart < endY) {
+            insetLeft = F32Max(insetLeft, next.insets.left);
+            insetRight = F32Max(insetRight, next.insets.right);
+        } else if (next.insets.left > insetLeft ||
+                   next.insets.right > insetRight) {
+            slotHeight = next.yStart - y;
+            break;
+        }
+    }
     ContentSlot slot;
     slot.segmentId = startIdx;
     slot.x = insetLeft;
-    slot.y = F32Max(segment.yStart, minY);
+    slot.y = y;
     slot.width = availableWidth - insetLeft - insetRight;
-    slot.height = INFINITY;
+    slot.height = slotHeight;
     return slot;
 }
 
-BfcSlot FloatContext::FindBfcSlot(float minY,
-                                  const float containingBlockInsets[2],
-                                  const float margins[2], Direction direction,
+BfcSlot FloatContext::FindBfcSlot(float minY, float minHeight,
+                                  FloatInsets containingBlockInsets,
+                                  FloatInsets margins, Direction direction,
                                   Clear clear, int after) const {
-    float marginInsets[2] = {containingBlockInsets[0] + margins[0],
-                             containingBlockInsets[1] + margins[1]};
-    float noFloatWidth = availableWidth - marginInsets[0] - marginInsets[1];
+    FloatInsets marginInsets = containingBlockInsets + margins;
+
+    float noFloatWidth =
+        availableWidth - marginInsets.left - marginInsets.right;
     BfcSlot fallback;
-    fallback.x = marginInsets[0];
+    fallback.x = marginInsets.left;
     fallback.y = minY;
     fallback.borderWidth = noFloatWidth;
     fallback.stretchWidth = noFloatWidth;
@@ -9184,30 +9222,46 @@ BfcSlot FloatContext::FindBfcSlot(float minY,
     }
 
     const Segment& segment = segments[startIdx];
-    int lead = direction == Direction::Ltr ? 0 : 1;
-    int trail = 1 - lead;
-    bool hasLeadFloat = segment.hasFloat[lead];
-    bool hasTrailFloat = segment.hasFloat[trail];
-    float fitInsets[2] = {};
-    float stretchInsets[2] = {};
-    fitInsets[lead] = hasLeadFloat
-                          ? F32Max(segment.insets[lead], marginInsets[lead])
-                          : marginInsets[lead];
+    float y = F32Max(segment.yStart, minY);
+
+    Segment combined = segment;
+    float slotHeight = INFINITY;
+    for (int i = startIdx + 1; i < len(segments); i++) {
+        const Segment& next = segments[i];
+        if (next.yStart < y + minHeight) {
+            combined.UnionInsets(next);
+        } else if (next.IsNarrowerThan(combined)) {
+            slotHeight = next.yStart - y;
+            break;
+        }
+    }
+    FloatInsets insets = combined.insets;
+    FloatDirection lead = direction == Direction::Ltr ? FloatDirection::Left
+                                                      : FloatDirection::Right;
+    FloatDirection trail = OppositeFloatDirection(lead);
+    bool hasLeadFloat = combined.hasFloat[(int)lead];
+    bool hasTrailFloat = combined.hasFloat[(int)trail];
+    FloatInsets fitInsets;
+    FloatInsets stretchInsets;
+    fitInsets[lead] = hasLeadFloat ? F32Max(insets[lead], marginInsets[lead])
+                                   : marginInsets[lead];
     stretchInsets[lead] = fitInsets[lead];
     fitInsets[trail] =
         hasTrailFloat
-            ? F32Max(segment.insets[trail], containingBlockInsets[trail])
+            ? F32Max(insets[trail], containingBlockInsets[trail])
             : F32Min(marginInsets[trail], containingBlockInsets[trail]);
-    stretchInsets[trail] =
-        hasTrailFloat ? F32Max(segment.insets[trail], marginInsets[trail])
-                      : marginInsets[trail];
+    stretchInsets[trail] = hasTrailFloat
+                               ? F32Max(insets[trail], marginInsets[trail])
+                               : marginInsets[trail];
 
     BfcSlot slot;
     slot.segmentId = startIdx;
-    slot.x = fitInsets[0];
-    slot.y = F32Max(segment.yStart, minY);
-    slot.borderWidth = availableWidth - fitInsets[0] - fitInsets[1];
-    slot.stretchWidth = availableWidth - stretchInsets[0] - stretchInsets[1];
+    slot.x = fitInsets.left;
+    slot.y = y;
+    slot.borderWidth = availableWidth - fitInsets.left - fitInsets.right;
+    slot.stretchWidth =
+        availableWidth - stretchInsets.left - stretchInsets.right;
+    slot.height = slotHeight;
     return slot;
 }
 
@@ -9255,9 +9309,9 @@ struct BlockContext {
 
     float yOffset = 0.0f;
 
-    float insets[2] = {0.0f, 0.0f};
+    FloatInsets insets;
 
-    float contentBoxInsets[2] = {0.0f, 0.0f};
+    FloatInsets contentBoxInsets;
 
     float floatContentContribution = -INFINITY;
     bool isRoot = false;
@@ -9265,15 +9319,12 @@ struct BlockContext {
     bool topAdjoiningFloats[2] = {false, false};
     bool hasTopAdjoiningFloats = false;
 
-    BlockContext SubContext(float additionalYOffset,
-                            const float childInsets[2]) {
+    BlockContext SubContext(float additionalYOffset, FloatInsets childInsets) {
         BlockContext out;
         out.bfc = bfc;
         out.yOffset = yOffset + additionalYOffset;
-        out.insets[0] = insets[0] + childInsets[0];
-        out.insets[1] = insets[1] + childInsets[1];
-        out.contentBoxInsets[0] = out.insets[0];
-        out.contentBoxInsets[1] = out.insets[1];
+        out.insets = insets + childInsets;
+        out.contentBoxInsets = out.insets;
         out.isRoot = false;
         out.adjoiningFloats[0] = adjoiningFloats[0];
         out.adjoiningFloats[1] = adjoiningFloats[1];
@@ -9286,9 +9337,8 @@ struct BlockContext {
         bfc->floatContext.SetWidth(availableWidth);
     }
 
-    void ApplyContentBoxInset(const float contentBoxXInsets[2]) {
-        contentBoxInsets[0] = insets[0] + contentBoxXInsets[0];
-        contentBoxInsets[1] = insets[1] + contentBoxXInsets[1];
+    void ApplyContentBoxInset(FloatInsets contentBoxXInsets) {
+        contentBoxInsets = insets + contentBoxXInsets;
     }
     bool HasFloats() const { return bfc->floatContext.hasFloats; }
     bool HasActiveFloats(float minY) const {
@@ -9303,24 +9353,26 @@ struct BlockContext {
         PointF pos = bfc->floatContext.PlaceFloatedBox(
             floatedBox, minY + yOffset, contentBoxInsets, direction, clear);
         pos.y -= yOffset;
-        pos.x -= insets[0];
+        pos.x -= insets.left;
         floatContentContribution =
             F32Max(floatContentContribution, pos.y + floatedBox.h);
         return pos;
     }
-    ContentSlot FindContentSlot(float minY, Clear clear, int after) const {
+    ContentSlot FindContentSlot(float minY, float height, Clear clear,
+                                int after) const {
         ContentSlot slot = bfc->floatContext.FindContentSlot(
-            minY + yOffset, contentBoxInsets, clear, after);
+            minY + yOffset, height, contentBoxInsets, clear, after);
         slot.y -= yOffset;
-        slot.x -= insets[0];
+        slot.x -= insets.left;
         return slot;
     }
-    BfcSlot FindBfcSlot(float minY, const float margins[2], Direction direction,
-                        Clear clear, int after) const {
-        BfcSlot slot = bfc->floatContext.FindBfcSlot(
-            minY + yOffset, contentBoxInsets, margins, direction, clear, after);
+    BfcSlot FindBfcSlot(float minY, float minHeight, FloatInsets margins,
+                        Direction direction, Clear clear, int after) const {
+        BfcSlot slot = bfc->floatContext.FindBfcSlot(minY + yOffset, minHeight,
+                                                     contentBoxInsets, margins,
+                                                     direction, clear, after);
         slot.y -= yOffset;
-        slot.x -= insets[0];
+        slot.x -= insets.left;
         return slot;
     }
     Optf ClearedThreshold(Clear clear) const {
@@ -9380,6 +9432,8 @@ struct BlockItem {
     bool isTable = false;
 
     bool isCompressibleReplaced = false;
+
+    Optf minContentWidthCap = None();
 
     bool isInSameBfc = false;
 
@@ -9443,6 +9497,13 @@ void GenerateItemList(TaffyTree* tree, NodeId node, SizeFOpt nodeInnerSize,
         item.order = order++;
         item.isTable = cs.itemIsTable;
         item.isCompressibleReplaced = cs.IsCompressibleReplaced();
+        if (item.isCompressibleReplaced) {
+            Optf width = cs.size.width.MaybeResolve(Some(0.0f), calc);
+            Optf maxWidth = cs.maxSize.width.MaybeResolve(Some(0.0f), calc);
+            item.minContentWidthCap =
+                MaybeAdd(Or(MaybeMin(width, maxWidth), maxWidth),
+                         Some(boxSizingAdjustment.w));
+        }
         item.floatMode = cs.floatMode;
         item.clear = cs.clear;
         item.position = cs.position;
@@ -9494,6 +9555,15 @@ Optf ResolveStretchHeight(Dimension heightStyle, Optf containerInnerHeight,
     return Some(height);
 }
 
+PointF ResolveRelativeOffset(const BlockItem& item, SizeFOpt parentSize,
+                             Direction direction, CalcResolver calc) {
+    if (item.position != Position::Relative) {
+        return {};
+    }
+    return RelativePositionOffset(item.inset.MaybeResolveZip(parentSize, calc),
+                                  direction);
+}
+
 float DetermineContentBasedContainerWidth(TaffyTree* tree,
                                           const Vec<BlockItem>& items,
                                           AvailableSpace availableWidth) {
@@ -9533,6 +9603,16 @@ float DetermineContentBasedContainerWidth(TaffyTree* tree,
                 item.nodeId, knownDimensions, SizeFOptNone(), childAvail,
                 SizingMode::InherentSize, AbsoluteAxis::Horizontal,
                 item.isInSameBfc ? LineBool::True() : LineBool::False());
+            if (IsSome(item.minContentWidthCap)) {
+                if (childAvail.width.kind == AvailableSpace::Kind::MinContent) {
+                    width = MaybeMax(F32Min(width, item.minContentWidthCap),
+                                     item.minSize.w);
+                } else if (childAvail.width.IsDefinite()) {
+                    float fitLimit =
+                        F32Max(item.minContentWidthCap, childAvail.width.value);
+                    width = MaybeMax(F32Min(width, fitLimit), item.minSize.w);
+                }
+            }
         }
         width = F32Max(width, item.paddingBorderSum.w) + itemXMarginSum;
 
@@ -9547,6 +9627,42 @@ float DetermineContentBasedContainerWidth(TaffyTree* tree,
     return F32Max(maxChildWidth, floatContribution.Result());
 }
 
+static SizeFOpt BlockItemKnownDimensions(
+    TaffyTree* tree, const BlockItem& item, float stretchWidth,
+    float containerInnerWidth, Optf percentageResolutionHeight,
+    RectF itemNonAutoMargin, LineBool childrenMarginsAdjoinOwnEdges,
+    SizeFOpt parentSize, bool isStretch, bool isFitContent) {
+
+    if ((item.isTable || item.isCompressibleReplaced) && !isStretch) {
+        return SizeFOptNone();
+    }
+
+    Dimension widthStyle = item.sizeStyle.width;
+    if (isFitContent && widthStyle.IsAuto()) {
+        widthStyle = Dimension::FitContent();
+    }
+    Optf keywordWidth = None();
+    SizingKeywordResolution keyword = ResolveSizingKeyword(
+        widthStyle, Some(stretchWidth), Some(containerInnerWidth), tree->calc);
+    if (keyword.isSome && keyword.kind == SizingKeywordKind::Exact) {
+        keywordWidth = Some(keyword.exact);
+    } else if (keyword.isSome) {
+        keywordWidth = Some(tree->MeasureChildSize(
+            item.nodeId, SizeFOptNone(), parentSize,
+            {keyword.measure, AvailableSpace::MaxContent()},
+            SizingMode::InherentSize, AbsoluteAxis::Horizontal,
+            item.isInSameBfc ? LineBool::True() : LineBool::False()));
+    }
+    Optf keywordHeight =
+        ResolveStretchHeight(item.sizeStyle.height, percentageResolutionHeight,
+                             itemNonAutoMargin, childrenMarginsAdjoinOwnEdges);
+    SizeFOpt sized = item.size;
+    sized.w = Some(MaybeClamp(UnwrapOr(Or(sized.w, keywordWidth), stretchWidth),
+                              item.minSize.w, item.maxSize.w));
+    sized.h = Or(sized.h, keywordHeight);
+    return MaybeClamp(sized, item.minSize, item.maxSize);
+}
+
 struct InFlowResult {
     RectF inflowOverflowRect;
     float intrinsicOuterHeight = 0.0f;
@@ -9555,12 +9671,18 @@ struct InFlowResult {
     Optf firstBaseline = None();
 };
 
+static RectF BlockOverflowMargins(RectF margin) {
+
+    return {F32Min(margin.left, 0.0f), F32Min(margin.right, 0.0f),
+            F32Min(margin.top, 0.0f), F32Min(margin.bottom, 0.0f)};
+}
+
 InFlowResult PerformFinalLayoutOnInFlowChildren(
     TaffyTree* tree, RunMode runMode, Vec<BlockItem>* items,
     Vec<OofCandidate>* oofPool, float containerOuterWidth,
     Optf containerPercentageResolutionHeight, RectF contentBoxInset,
-    RectF resolvedContentBoxInset, RectF resolvedBorder, TextAlign textAlign,
-    AlignItems justifyItems, Direction direction,
+    RectF resolvedContentBoxInset, RectF resolvedBorder, RectF resolvedPadding,
+    TextAlign textAlign, AlignItems justifyItems, Direction direction,
     LineBool ownMarginsCollapseWithChildren,
     LineBool childrenMarginsAdjoinOwnEdges, bool isScrollContainer,
     BlockContext* blockCtx) {
@@ -9569,6 +9691,14 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
     float containerInnerWidth =
         F32Max(0.0f, containerOuterWidth - resolvedContentBoxInset
                                                .HorizontalAxisSum());
+    ScrollableOverflowContainer overflowContainer = {
+        isScrollContainer,
+        {containerInnerWidth + resolvedPadding.HorizontalAxisSum(), 0.0f},
+        {IsRtl(direction), false},
+        resolvedPadding};
+    PointF overflowOrigin = {
+        resolvedContentBoxInset.left - resolvedPadding.left, resolvedBorder
+                                                                 .top};
     Optf percentageResolutionHeight =
         MaybeSub(containerPercentageResolutionHeight, resolvedContentBoxInset
                                                           .VerticalAxisSum());
@@ -9580,8 +9710,8 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
 
     if (blockCtx->IsBfcRoot()) {
         blockCtx->SetWidth(containerOuterWidth);
-        float xInsets[2] = {resolvedContentBoxInset.left,
-                            resolvedContentBoxInset.right};
+        FloatInsets xInsets = {resolvedContentBoxInset.left,
+                               resolvedContentBoxInset.right};
         blockCtx->ApplyContentBoxInset(xInsets);
     }
 
@@ -9660,6 +9790,11 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
             location.y += itemNonAutoMargin.top;
             location.x += itemNonAutoMargin.left;
 
+            PointF insetOffset =
+                ResolveRelativeOffset(item, parentSize, direction, calc);
+            location.x += insetOffset.x;
+            location.y += insetOffset.y;
+
             item.hasFinalLayout = true;
             item.finalLayout.order = item.order;
             item.finalLayout.size = itemLayout.size;
@@ -9677,15 +9812,41 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
 
             res.inflowOverflowRect = res.inflowOverflowRect.Union(
                 ComputeScrollableOverflowContribution(
-                    {IsRtl(direction) ? containerOuterWidth -
-                                            (location.x + itemLayout.size.w) -
-                                            resolvedBorder.right
-                                      : location.x - resolvedBorder.left,
-                     location.y - resolvedBorder.top},
-                    itemLayout.size, itemLayout.scrollableOverflowRect,
-                    item.overflow, item.contain, isScrollContainer));
+                    {location.x - overflowOrigin.x, location.y - overflowOrigin
+                                                                     .y},
+                    itemLayout.size, itemLayout.scrollableOverflowRect.Rect(),
+                    item.border, item.overflow, item.contain, overflowContainer,
+                    BlockOverflowMargins(itemNonAutoMargin)));
             continue;
         }
+
+        AlignItems justifySelf =
+            ResolveSelfRelative(item.justifySelf.UnwrapOr(justifyItems),
+                                item.direction, direction, true);
+        bool isStretch = justifySelf.keyword == AlignItemsKeyword::Stretch;
+        bool hasNonStretchJustify =
+            justifySelf.keyword != AlignItemsKeyword::Normal && !isStretch;
+
+        auto itemInputs = [&](float stretchWidth) {
+            LayoutInput inputs;
+            inputs.runMode = runMode;
+            inputs.sizingMode = SizingMode::InherentSize;
+            inputs.axis = RequestedAxis::Both;
+            inputs.knownDimensions = BlockItemKnownDimensions(
+                tree, item, stretchWidth, containerInnerWidth,
+                percentageResolutionHeight, itemNonAutoMargin,
+                childrenMarginsAdjoinOwnEdges, parentSize, isStretch,
+                hasNonStretchJustify);
+            inputs.knownDimensionsAreDefiniteW = true;
+            inputs.knownDimensionsAreDefiniteH = true;
+            inputs.parentSize = parentSize;
+            inputs.availableSpace = availableSpace;
+            inputs.availableSpace
+                .width = AvailableSpace::Definite(stretchWidth);
+            inputs.verticalMarginsAreCollapsible =
+                item.isInSameBfc ? LineBool::True() : LineBool::False();
+            return inputs;
+        };
 
         float yMarginOffset = 0.0f;
         float stretchWidth;
@@ -9708,32 +9869,71 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
             }
             float minY = committedYOffset + yMarginOffset;
             if (hasActiveFloats || blockCtx->HasActiveFloats(minY)) {
-                float xMargins[2] = {itemNonAutoMargin.left, itemNonAutoMargin
-                                                                 .right};
+                FloatInsets xMargins = {itemNonAutoMargin.left,
+                                        itemNonAutoMargin.right};
                 float minAutoWidth = -itemNonAutoXMarginSum;
+                Optf styledHeight =
+                    MaybeClamp(item.size.h, item.minSize.h, item.maxSize.h);
+                float minHeight =
+                    F32Max(UnwrapOr(Or(styledHeight, item.minSize.h), 0.0f),
+                           item.paddingBorderSum.h);
+                auto stretchInSlot = [&](const BfcSlot& slot) {
+                    return F32Max(F32Max(slot.stretchWidth, minAutoWidth),
+                                  0.0f);
+                };
+                auto fitsInSlot = [&](const BfcSlot& slot) {
+                    float width =
+                        MaybeClamp(UnwrapOr(item.size.w, stretchInSlot(slot)),
+                                   item.minSize.w, item.maxSize.w);
+                    return F32Max(width, item.paddingBorderSum.w) <=
+                           slot.borderWidth + kFitTolerance;
+                };
+                auto fitToHeight = [&](BfcSlot* slot, int after) {
+                    if (slot->height == INFINITY) {
+                        return true;
+                    }
+                    float width = stretchInSlot(*slot);
+                    for (;;) {
+
+                        auto measured = tree->ComputeChildLayout(
+                            item.nodeId, itemInputs(width));
+                        if (measured.size.h <= slot->height) {
+                            return true;
+                        }
+                        *slot = blockCtx->FindBfcSlot(
+                            minY, F32Max(measured.size.h, minHeight), xMargins,
+                            direction, item.clear, after);
+                        if (!fitsInSlot(*slot)) {
+                            return false;
+                        }
+                        float narrower = stretchInSlot(*slot);
+
+                        if (narrower >= width) {
+                            return true;
+                        }
+                        width = narrower;
+                    }
+                };
                 int after = -1;
                 BfcSlot slot;
                 while (true) {
-                    slot = blockCtx->FindBfcSlot(minY, xMargins, direction,
-                                                 item.clear, after);
+                    slot = blockCtx->FindBfcSlot(minY, minHeight, xMargins,
+                                                 direction, item.clear, after);
                     if (slot.segmentId < 0) {
                         break;
                     }
-                    float width = MaybeClamp(
-                        UnwrapOr(item.size.w,
-                                 F32Max(F32Max(slot.stretchWidth, minAutoWidth),
-                                        0.0f)),
-                        item.minSize.w, item.maxSize.w);
-                    if (width <= slot.borderWidth + kFitTolerance) {
-                        break;
+                    int segment = slot.segmentId;
+                    if (fitsInSlot(slot)) {
+                        if (fitToHeight(&slot, after)) {
+                            break;
+                        }
                     }
-                    after = slot.segmentId;
+                    after = segment;
                 }
                 itemPushedBelowFloat = slot.y > minY;
                 hasActiveFloats = slot.segmentId >= 0;
                 itemAvoidsFloats = true;
-                stretchWidth =
-                    F32Max(F32Max(slot.stretchWidth, minAutoWidth), 0.0f);
+                stretchWidth = stretchInSlot(slot);
                 floatAvoidingPosition = {slot.x, slot.y};
                 floatAvoidingWidth = slot.borderWidth;
             } else {
@@ -9744,57 +9944,7 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
             }
         }
 
-        AlignItems justifySelf =
-            ResolveSelfRelative(item.justifySelf.UnwrapOr(justifyItems),
-                                item.direction, direction, true);
-        bool isStretch = justifySelf.keyword == AlignItemsKeyword::Stretch;
-        bool hasNonStretchJustify =
-            justifySelf.keyword != AlignItemsKeyword::Normal && !isStretch;
-
-        SizeFOpt knownDimensions = SizeFOptNone();
-        if (!(item.isTable || item.isCompressibleReplaced) || isStretch) {
-
-            Dimension widthStyle = item.sizeStyle.width;
-            if (hasNonStretchJustify && widthStyle.IsAuto()) {
-                widthStyle = Dimension::FitContent();
-            }
-            Optf keywordWidth = None();
-            SizingKeywordResolution keyword =
-                ResolveSizingKeyword(widthStyle, Some(stretchWidth),
-                                     Some(containerInnerWidth), calc);
-            if (keyword.isSome && keyword.kind == SizingKeywordKind::Exact) {
-                keywordWidth = Some(keyword.exact);
-            } else if (keyword.isSome) {
-                keywordWidth = Some(tree->MeasureChildSize(
-                    item.nodeId, SizeFOptNone(), parentSize,
-                    {keyword.measure, AvailableSpace::MaxContent()},
-                    SizingMode::InherentSize, AbsoluteAxis::Horizontal,
-                    item.isInSameBfc ? LineBool::True() : LineBool::False()));
-            }
-            Optf keywordHeight = ResolveStretchHeight(
-                item.sizeStyle.height, percentageResolutionHeight,
-                itemNonAutoMargin, childrenMarginsAdjoinOwnEdges);
-            SizeFOpt sized = item.size;
-            sized.w = Some(
-                MaybeClamp(UnwrapOr(Or(sized.w, keywordWidth), stretchWidth),
-                           item.minSize.w, item.maxSize.w));
-            sized.h = Or(sized.h, keywordHeight);
-            knownDimensions = MaybeClamp(sized, item.minSize, item.maxSize);
-        }
-
-        LayoutInput inputs;
-        inputs.runMode = runMode;
-        inputs.sizingMode = SizingMode::InherentSize;
-        inputs.axis = RequestedAxis::Both;
-        inputs.knownDimensions = knownDimensions;
-
-        inputs.knownDimensionsAreDefiniteW = true;
-        inputs.knownDimensionsAreDefiniteH = true;
-        inputs.parentSize = parentSize;
-        inputs.availableSpace = availableSpace;
-        inputs.availableSpace.width = AvailableSpace::Definite(stretchWidth);
-        inputs.verticalMarginsAreCollapsible =
-            item.isInSameBfc ? LineBool::True() : LineBool::False();
+        LayoutInput inputs = itemInputs(stretchWidth);
 
         Optf clearThreshold = blockCtx->ClearedThreshold(item.clear);
         float clearPos = UnwrapOr(clearThreshold, -INFINITY);
@@ -9804,12 +9954,13 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
         float childFloatContribution = -INFINITY;
         if (item.isInSameBfc) {
 
-            float width = F32Max(UnwrapOr(knownDimensions.w, stretchWidth),
-                                 item.paddingBorderSum.w);
+            float width =
+                F32Max(UnwrapOr(inputs.knownDimensions.w, stretchWidth),
+                       item.paddingBorderSum.w);
 
             float insetLeft = itemNonAutoMargin.left + contentBoxInset.left;
             float insetRight = containerOuterWidth - width - insetLeft;
-            float insets[2] = {insetLeft, insetRight};
+            FloatInsets insets = {insetLeft, insetRight};
 
             float estimatedY = committedYOffset +
                                activeCollapsibleMarginSet
@@ -9847,12 +9998,8 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
                                 UnwrapOr(itemMargin.top, 0.0f),
                                 UnwrapOr(itemMargin.bottom, 0.0f)};
 
-        PointF insetOffset = {0.0f, 0.0f};
-        if (item.position == Position::Relative) {
-            RectFOpt inset = item.inset.MaybeResolveZip(
-                {Some(containerInnerWidth), percentageResolutionHeight}, calc);
-            insetOffset = RelativePositionOffset(inset, direction);
-        }
+        PointF insetOffset =
+            ResolveRelativeOffset(item, parentSize, direction, calc);
 
         if (item.isInSameBfc && (!isCollapsingWithFirstMarginSet ||
                                  !ownMarginsCollapseWithChildren.start)) {
@@ -9983,14 +10130,11 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
         }
 
         if (!IsSome(res.firstBaseline)) {
-            Optf childBaseline = itemLayout.baselines.first;
-            if (IsScrollContainer(item.overflow.y)) {
-                float raw = UnwrapOr(childBaseline, itemLayout.size.h);
-                childBaseline =
-                    Some(F32Max(0.0f, F32Min(raw, itemLayout.size.h)));
-            }
+            Optf childBaseline = ChildFirstBaseline(
+                itemLayout.baselines.first, itemLayout.size.h, item.overflow.y);
             if (IsSome(childBaseline)) {
-                res.firstBaseline = Some(location.y + childBaseline);
+                res.firstBaseline =
+                    Some(location.y - insetOffset.y + childBaseline);
             }
         }
 
@@ -10023,13 +10167,10 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
 
         res.inflowOverflowRect =
             res.inflowOverflowRect.Union(ComputeScrollableOverflowContribution(
-                {IsRtl(direction)
-                     ? containerOuterWidth - (location.x + finalSize.w) -
-                           resolvedBorder.right
-                     : location.x - resolvedBorder.left,
-                 location.y - resolvedBorder.top},
-                finalSize, itemLayout.scrollableOverflowRect, item.overflow,
-                item.contain, isScrollContainer));
+                {location.x - overflowOrigin.x, location.y - overflowOrigin.y},
+                finalSize, itemLayout.scrollableOverflowRect.Rect(),
+                item.border, item.overflow, item.contain, overflowContainer,
+                BlockOverflowMargins(resolvedMargin)));
 
         if (isCollapsingWithFirstMarginSet && itemPushedBelowFloat) {
             isCollapsingWithFirstMarginSet = false;
@@ -10074,10 +10215,12 @@ InFlowResult PerformFinalLayoutOnInFlowChildren(
     res.lastChildBottomMarginSet = activeMarginSetHasClearance
                                        ? CollapsibleMarginSet{}
                                        : activeCollapsibleMarginSet;
-    float bottomYMarginOffset = activeMarginSetHasClearance
-                                    ? activeCollapsibleMarginSet.Resolve()
-                                : ownMarginsCollapseWithChildren.end
-                                    ? 0.0f
+    bool marginCollapsesOutside = ownMarginsCollapseWithChildren.end ||
+                                  (isCollapsingWithFirstMarginSet &&
+                                   ownMarginsCollapseWithChildren.start);
+    float bottomYMarginOffset =
+        activeMarginSetHasClearance ? activeCollapsibleMarginSet.Resolve()
+        : marginCollapsesOutside    ? 0.0f
                                     : res.lastChildBottomMarginSet.Resolve();
     committedYOffset += resolvedContentBoxInset.bottom + bottomYMarginOffset;
     res.intrinsicOuterHeight = F32Max(0.0f, committedYOffset);
@@ -10113,7 +10256,7 @@ LayoutOutput ComputeInner(TaffyTree* tree, NodeId nodeId,
     SizeF paddingBorderSize = paddingBorder.SumAxes();
     RectF contentBoxInset = paddingBorder + scrollbarGutter;
 
-    float xInsets[2] = {contentBoxInset.left, contentBoxInset.right};
+    FloatInsets xInsets = {contentBoxInset.left, contentBoxInset.right};
     blockCtx->ApplyContentBoxInset(xInsets);
 
     NodeStyledSizes styled = ResolveNodeStyledSizes(style, parentSize, calc,
@@ -10207,15 +10350,16 @@ LayoutOutput ComputeInner(TaffyTree* tree, NodeId nodeId,
     InFlowResult inFlow = PerformFinalLayoutOnInFlowChildren(
         tree, runMode, &items, &oofPool, containerOuterWidth,
         containerPercentageResolutionHeight, contentBoxInset,
-        resolvedContentBoxInset, resolvedBorder, textAlign, justifyItems,
-        direction, ownMarginsCollapseWithChildren,
+        resolvedContentBoxInset, resolvedBorder, resolvedPadding, textAlign,
+        justifyItems, direction, ownMarginsCollapseWithChildren,
         childrenMarginsAdjoinOwnEdges, isScrollContainer, blockCtx);
     RectF inflowOverflowRect = inFlow.inflowOverflowRect;
     float intrinsicOuterHeight = inFlow.intrinsicOuterHeight;
 
     if (blockCtx->IsBfcRoot() || establishesNewBfc) {
         intrinsicOuterHeight = F32Max(
-            intrinsicOuterHeight, blockCtx->FloatedContentHeightContribution());
+            intrinsicOuterHeight, blockCtx->FloatedContentHeightContribution() +
+                                      resolvedContentBoxInset.bottom);
     }
 
     float containerOuterHeight = MaybeMax(
@@ -10255,20 +10399,26 @@ LayoutOutput ComputeInner(TaffyTree* tree, NodeId nodeId,
         }
         if (anyInFlow) {
             inflowOverflowRect = RectF::Zero();
+            ScrollableOverflowContainer overflowContainer = {
+                isScrollContainer,
+                finalOuterSize - (resolvedBorder + scrollbarGutter).SumAxes(),
+                {IsRtl(direction), false},
+                resolvedPadding};
+            PointF overflowOrigin = {resolvedBorder.left + scrollbarGutter.left,
+                                     resolvedBorder.top};
             for (int i = 0; i < len(items); i++) {
                 if (!items[i].hasFinalLayout) {
                     continue;
                 }
                 const Layout& l = items[i].finalLayout;
-                inflowOverflowRect = inflowOverflowRect.Union(
-                    ComputeScrollableOverflowContribution(
-                        {IsRtl(direction)
-                             ? containerOuterWidth - (l.location.x + l.size.w) -
-                                   resolvedBorder.right
-                             : l.location.x - resolvedBorder.left,
-                         l.location.y - resolvedBorder.top},
-                        l.size, l.scrollableOverflowRect, items[i].overflow,
-                        items[i].contain, isScrollContainer));
+                inflowOverflowRect =
+                    inflowOverflowRect
+                        .Union(ComputeScrollableOverflowContribution(
+                            {l.location.x - overflowOrigin.x,
+                             l.location.y - overflowOrigin.y},
+                            l.size, l.scrollableOverflowRect.Rect(), l.border,
+                            items[i].overflow, items[i].contain,
+                            overflowContainer, BlockOverflowMargins(l.margin)));
             }
         }
     }
@@ -10353,12 +10503,13 @@ LayoutOutput ComputeInner(TaffyTree* tree, NodeId nodeId,
     output.oofPositioningArea
         .offset = {absolutePositionInset.left, absolutePositionInset.top};
 
-    if (isScrollContainer) {
-        inflowOverflowRect.right +=
-            IsRtl(direction) ? resolvedPadding.left : resolvedPadding.right;
-        inflowOverflowRect.bottom += resolvedPadding.bottom;
-    }
-    output.scrollableOverflowRect = inflowOverflowRect;
+    output.scrollableOverflowRect =
+        FinalizeInFlowScrollableOverflow(inflowOverflowRect,
+                                         {isScrollContainer,
+                                          output.oofPositioningArea.size,
+                                          {IsRtl(direction), false},
+                                          resolvedPadding},
+                                         direction);
 
     int len = tree->ChildCount(nodeId);
     for (int order = 0; order < len; order++) {
@@ -10500,8 +10651,21 @@ struct FlexItem {
     float offsetMain = 0.0f;
     float offsetCross = 0.0f;
 
+    SizeF BoxSizingAdjustment(BoxSizing boxSizing) const {
+        return boxSizing == BoxSizing::ContentBox ? (padding + border).SumAxes()
+                                                  : SizeF::Zero();
+    }
+
     bool IsScroll() const {
         return IsScrollContainer(overflow.x) || IsScrollContainer(overflow.y);
+    }
+
+    bool IsStretched(FlexDirection dir) const {
+        Dimension crossSize = sizeStyle.Cross(dir);
+        return !marginIsAuto.CrossStart(dir) && !marginIsAuto.CrossEnd(dir) &&
+               (crossSize.IsStretch() ||
+                (alignSelf.keyword == AlignItemsKeyword::Stretch &&
+                 crossSize.IsAuto()));
     }
 
     bool ParticipatesInBaselineAlignment(FlexDirection dir) const {
@@ -10541,6 +10705,8 @@ struct AlgoConstants {
     RectF border;
 
     RectF contentBoxInset;
+    RectF paddingBoxInset;
+    RectF padding;
     PointF scrollbarGutter;
 
     bool isScrollContainer = false;
@@ -10553,13 +10719,22 @@ struct AlgoConstants {
     SizeFOpt nodeInnerSize = SizeFOptNone();
 
     bool knownMainSizeIsDefinite = true;
+    bool knownCrossSizeIsDefinite = true;
     bool hasDefiniteMainSize = false;
     bool hasDefiniteCrossSize = false;
 
-    bool crossAxisAvailableSpaceIsDefinite = false;
-
     SizeF containerSize;
     SizeF innerContainerSize;
+
+    ScrollOrigin ScrollOriginReversed() const {
+        bool main = IsReverse(dir);
+        bool x = isColumn ? isWrapReverse : main;
+        return {x != IsRtl(layoutDirection), isColumn ? main : isWrapReverse};
+    }
+
+    SizeF ScrollClientSize() const {
+        return containerSize - paddingBoxInset.SumAxes();
+    }
 };
 
 float SumAxisGaps(float gap, int numItems) {
@@ -10585,7 +10760,7 @@ AlgoConstants ComputeConstants(TaffyTree* tree, const Style& style,
                                SizeFOpt knownDimensions,
                                bool knownDimensionsAreDefiniteW,
                                bool knownDimensionsAreDefiniteH,
-                               SizeFOpt parentSize, SizeAvail availableSpace) {
+                               SizeFOpt parentSize) {
     CalcResolver calc = tree->calc;
     AlgoConstants c;
     c.dir = style.flexDirection;
@@ -10622,13 +10797,15 @@ AlgoConstants ComputeConstants(TaffyTree* tree, const Style& style,
                           IsScrollContainer(style.overflow.y);
     c.scrollbarGutter = {t.x == Overflow::Scroll ? style.scrollbarWidth : 0.0f,
                          t.y == Overflow::Scroll ? style.scrollbarWidth : 0.0f};
-    c.contentBoxInset = padding + c.border;
-    c.contentBoxInset.bottom += c.scrollbarGutter.y;
+    c.padding = padding;
+    c.paddingBoxInset = c.border;
+    c.paddingBoxInset.bottom += c.scrollbarGutter.y;
     if (c.layoutDirection == Direction::Ltr) {
-        c.contentBoxInset.right += c.scrollbarGutter.x;
+        c.paddingBoxInset.right += c.scrollbarGutter.x;
     } else {
-        c.contentBoxInset.left += c.scrollbarGutter.x;
+        c.paddingBoxInset.left += c.scrollbarGutter.x;
     }
+    c.contentBoxInset = padding + c.paddingBoxInset;
 
     c.nodeOuterSize = knownDimensions;
     c.nodeInnerSize = MaybeSub(c.nodeOuterSize, c.contentBoxInset.SumAxes());
@@ -10637,13 +10814,11 @@ AlgoConstants ComputeConstants(TaffyTree* tree, const Style& style,
     bool knownCrossDefinite =
         c.isRow ? knownDimensionsAreDefiniteH : knownDimensionsAreDefiniteW;
     c.knownMainSizeIsDefinite = knownMainDefinite;
+    c.knownCrossSizeIsDefinite = knownCrossDefinite;
     c.hasDefiniteMainSize =
         knownMainDefinite && IsSome(Main(knownDimensions, c.dir));
     c.hasDefiniteCrossSize =
         knownCrossDefinite && IsSome(Cross(knownDimensions, c.dir));
-    c.crossAxisAvailableSpaceIsDefinite =
-        c.hasDefiniteCrossSize ||
-        availableSpace.Cross(c.dir).kind == AvailableSpace::Kind::Definite;
     c.gap = style.gap.ResolveOrZero(Or(c.nodeInnerSize, SizeFOpt{0, 0}), calc);
 
     c.minSize = ResolveStyledSize(style.minSize, parentSize, calc, aspectRatio,
@@ -10685,16 +10860,11 @@ static SizeF ResolveRelativeInset(RectFOpt inset, const AlgoConstants& c) {
     return out;
 }
 
-void GenerateAnonymousFlexItems(TaffyTree* tree, NodeId node,
+void GenerateAnonymousFlexItems(TaffyTree* tree, NodeId node, int childCount,
                                 const AlgoConstants& c,
                                 Vec<FlexItem>* flexItems) {
     CalcResolver calc = tree->calc;
-    int n = tree->ChildCount(node);
-
-    if (n > 0) {
-        VecReserve(*flexItems, n);
-    }
-    for (int index = 0; index < n; index++) {
+    for (int index = 0; index < childCount; index++) {
         NodeId child = tree->GetChildId(node, index);
         const Style& cs = tree->GetStyle(child);
         if (IsOutOfFlow(cs.position) ||
@@ -10702,18 +10872,25 @@ void GenerateAnonymousFlexItems(TaffyTree* tree, NodeId node,
             continue;
         }
 
+        if (len(*flexItems) == 0) {
+            VecReserve(*flexItems, childCount);
+        }
+
         Optf aspectRatio = cs.aspectRatio;
-        RectF padding = cs.padding.ResolveOrZero(c.nodeInnerSize.w, calc);
-        RectF border = cs.border.ResolveOrZero(c.nodeInnerSize.w, calc);
-        SizeF pbSum = (padding + border).SumAxes();
-        SizeF boxSizingAdjustment = BoxSizingAdjustment(cs.boxSizing, pbSum);
+        FlexItem item;
+
+        item.padding = cs.padding.ResolveOrZero(c.nodeInnerSize.w, calc);
+        item.border = cs.border.ResolveOrZero(c.nodeInnerSize.w, calc);
+        SizeF boxSizingAdjustment = item.BoxSizingAdjustment(cs.boxSizing);
 
         SizeFOpt percentResolutionSize = c.nodeInnerSize;
         if (!c.knownMainSizeIsDefinite) {
             SetMain(&percentResolutionSize, c.dir, None());
         }
+        if (!c.knownCrossSizeIsDefinite) {
+            SetCross(&percentResolutionSize, c.dir, None());
+        }
 
-        FlexItem item;
         item.node = child;
         item.order = (uint32_t)index;
         item.sizeStyle = cs.size;
@@ -10734,8 +10911,6 @@ void GenerateAnonymousFlexItems(TaffyTree* tree, NodeId node,
         item.margin = cs.margin.ResolveOrZero(c.nodeInnerSize.w, calc);
         item.marginIsAuto = {cs.margin.left.IsAuto(), cs.margin.right.IsAuto(),
                              cs.margin.top.IsAuto(), cs.margin.bottom.IsAuto()};
-        item.padding = padding;
-        item.border = border;
         item.alignSelf = ResolveSelfRelative(
             ResolveNormalAlignment(cs.alignSelf.UnwrapOr(c.alignItems)),
             cs.direction, c.layoutDirection, c.isColumn);
@@ -10834,16 +11009,10 @@ void DetermineFlexBaseSize(TaffyTree* tree, const AlgoConstants& c,
                                        IsSome(crossAxisParentSize);
         }
 
-        Optf containerWidth = c.nodeInnerSize.w;
-
         Optf percentResolutionMainSize =
             c.knownMainSizeIsDefinite ? Main(c.nodeInnerSize, dir) : None();
-        float boxSizingAdjustment = 0.0f;
-        if (cs.boxSizing == BoxSizing::ContentBox) {
-            RectF padding = cs.padding.ResolveOrZero(containerWidth, calc);
-            RectF border = cs.border.ResolveOrZero(containerWidth, calc);
-            boxSizingAdjustment = Main((padding + border).SumAxes(), dir);
-        }
+        float boxSizingAdjustment =
+            Main(child.BoxSizingAdjustment(cs.boxSizing), dir);
         Dimension flexBasisStyle = cs.flexBasis;
         Optf flexBasis = MaybeAdd(
             flexBasisStyle.MaybeResolve(percentResolutionMainSize, calc),
@@ -10917,9 +11086,7 @@ void DetermineFlexBaseSize(TaffyTree* tree, const AlgoConstants& c,
             MainAxisSum(child.padding, dir) + MainAxisSum(child.border, dir);
         child.flexBasis = F32Max(child.flexBasis, paddingBorderSum);
 
-        child.innerFlexBasis = child.flexBasis -
-                               MainAxisSum(child.padding, dir) -
-                               MainAxisSum(child.border, dir);
+        child.innerFlexBasis = child.flexBasis - paddingBorderSum;
 
         SizeFOpt paddingBorderAxesSums =
             AsOptional((child.padding + child.border).SumAxes());
@@ -11190,8 +11357,8 @@ void DetermineContainerMainSize(TaffyTree* tree, SizeAvail availableSpace,
                         Or(MaybeMin(styleMax, flexBasisMax), flexBasisMax),
                         INFINITY);
 
+                    float marginSum = MainAxisSum(item.margin, dir);
                     auto contributionOf = [&](float innerMainSize) {
-                        float marginSum = MainAxisSum(item.margin, dir);
                         float outer =
                             c->isRow ? innerMainSize + marginSum
                                      : F32Max(innerMainSize, item.flexBasis) +
@@ -11207,13 +11374,11 @@ void DetermineContainerMainSize(TaffyTree* tree, SizeAvail availableSpace,
                         contentContribution =
                             F32Max(F32Min(stylePreferred, maxMainSize),
                                    minMainSize) +
-                            MainAxisSum(item.margin, dir);
+                            marginSum;
                     } else if (maxMainSize <= minMainSize) {
-                        contentContribution =
-                            minMainSize + MainAxisSum(item.margin, dir);
+                        contentContribution = minMainSize + marginSum;
                     } else if (item.IsScroll()) {
-                        contentContribution =
-                            item.flexBasis + MainAxisSum(item.margin, dir);
+                        contentContribution = item.flexBasis + marginSum;
                     } else if (IsSome(stylePreferred)) {
 
                         float itemPbMain = MainAxisSum(item.padding, dir) +
@@ -11278,7 +11443,8 @@ void DetermineContainerMainSize(TaffyTree* tree, SizeAvail availableSpace,
                         contentContribution = contributionOf(innerMainSize);
                     }
 
-                    float diff = contentContribution - item.flexBasis;
+                    float diff =
+                        contentContribution - marginSum - item.flexBasis;
                     if (diff > 0.0f) {
                         item.contentFlexFraction =
                             diff / F32Max(1.0f, item.flexGrow);
@@ -11291,6 +11457,8 @@ void DetermineContainerMainSize(TaffyTree* tree, SizeAvail availableSpace,
                     }
                 }
 
+                bool floorByLargestItem = c->isWrap && c->isRow;
+                float largestItemSize = 0.0f;
                 float itemMainSizeSum = 0.0f;
                 for (int ii = 0; ii < line.count; ii++) {
                     FlexItem& item = line.items[ii];
@@ -11307,14 +11475,17 @@ void DetermineContainerMainSize(TaffyTree* tree, SizeAvail availableSpace,
                                 ? 0.0f
                                 : scaledShrinkFactor * flexFraction;
                     }
-                    float size = item.flexBasis + flexContribution;
-                    SetMain(&item.outerTargetSize, dir, size);
-                    SetMain(&item.targetSize, dir, size);
+                    float size = item.flexBasis + flexContribution +
+                                 MainAxisSum(item.margin, dir);
+                    if (floorByLargestItem) {
+                        largestItemSize = F32Max(largestItemSize, size);
+                    }
                     itemMainSizeSum += size;
                 }
 
                 float gapSum = SumAxisGaps(Main(c->gap, dir), line.count);
-                mainSize = F32Max(mainSize, itemMainSizeSum + gapSum);
+                mainSize = F32Max(mainSize, F32Max(largestItemSize,
+                                                   itemMainSizeSum + gapSum));
             }
             outerMainSize = mainSize + mainContentBoxInset;
         }
@@ -11376,30 +11547,25 @@ void ResolveFlexibleLengths(FlexLine* line, const AlgoConstants& c) {
     while (true) {
 
         bool allFrozen = true;
+        float itemsSpace = 0.0f;
+        float sumFlexGrow = 0.0f;
+        float sumFlexShrink = 0.0f;
         for (int i = 0; i < line->count; i++) {
-            if (!line->items[i].frozen) {
+            const FlexItem& child = line->items[i];
+            if (child.frozen) {
+                itemsSpace += Main(child.outerTargetSize, dir);
+            } else {
                 allFrozen = false;
-                break;
+                itemsSpace += child.flexBasis + MainAxisSum(child.margin, dir);
+                sumFlexGrow += child.flexGrow;
+                sumFlexShrink += child.flexShrink;
             }
         }
         if (allFrozen) {
             break;
         }
 
-        usedSpace = totalMainAxisGap;
-        float sumFlexGrow = 0.0f;
-        float sumFlexShrink = 0.0f;
-        for (int i = 0; i < line->count; i++) {
-            FlexItem& child = line->items[i];
-            usedSpace += child.frozen
-                             ? Main(child.outerTargetSize, dir)
-                             : child.flexBasis + MainAxisSum(child.margin, dir);
-            if (!child.frozen) {
-                sumFlexGrow += child.flexGrow;
-                sumFlexShrink += child.flexShrink;
-            }
-        }
-
+        usedSpace = totalMainAxisGap + itemsSpace;
         Optf remaining = MaybeSub(Main(c.nodeInnerSize, dir), usedSpace);
         float freeSpace;
         if (growing && sumFlexGrow < 1.0f) {
@@ -11484,7 +11650,10 @@ void ResolveFlexibleLengths(FlexLine* line, const AlgoConstants& c) {
     }
 }
 
-bool ItemCrossIsDefinite(const AlgoConstants& c, const FlexItem& item) {
+bool ItemHeightIsDefinite(const AlgoConstants& c, const FlexItem& item) {
+    if (c.isColumn) {
+        return c.hasDefiniteMainSize || item.flexBasisIsDefinite;
+    }
     FlexDirection dir = c.dir;
     bool hasCrossAutoMargins =
         item.marginIsAuto.CrossStart(dir) || item.marginIsAuto.CrossEnd(dir);
@@ -11494,22 +11663,18 @@ bool ItemCrossIsDefinite(const AlgoConstants& c, const FlexItem& item) {
         (crossSize.IsStretch() ||
          (item.alignSelf == AlignSelf{AlignItemsKeyword::Stretch} &&
           crossSize.IsAuto()));
-    return isStretched || IsSome(Cross(item.size, dir)) ||
-           (!c.isRow && c.crossAxisAvailableSpaceIsDefinite);
+    return isStretched || IsSome(Cross(item.size, dir));
 }
 
 LayoutInput ItemLayoutInput(const AlgoConstants& c, const FlexItem& item,
                             RunMode runMode, RequestedAxis axis, SizeFOpt known,
                             SizeAvail available) {
-    bool mainDefinite = c.hasDefiniteMainSize || item.flexBasisIsDefinite;
-    bool crossDefinite = ItemCrossIsDefinite(c, item);
     LayoutInput in;
     in.runMode = runMode;
     in.sizingMode = SizingMode::ContentSize;
     in.axis = axis;
     in.knownDimensions = known;
-    in.knownDimensionsAreDefiniteW = c.isRow ? mainDefinite : crossDefinite;
-    in.knownDimensionsAreDefiniteH = c.isRow ? crossDefinite : mainDefinite;
+    in.knownDimensionsAreDefiniteH = ItemHeightIsDefinite(c, item);
     in.parentSize = c.nodeInnerSize;
     in.availableSpace = available;
     in.verticalMarginsAreCollapsible = LineBool::False();
@@ -11517,11 +11682,17 @@ LayoutInput ItemLayoutInput(const AlgoConstants& c, const FlexItem& item,
 }
 
 void DetermineHypotheticalCrossSize(TaffyTree* tree, FlexLine* line,
-                                    const AlgoConstants& c,
+                                    const AlgoConstants& c, SizeFOpt nodeSize,
                                     SizeAvail availableSpace) {
     FlexDirection dir = c.dir;
+    bool lineCrossSizeIsKnown = !c.isWrap && IsSome(Cross(nodeSize, dir));
     for (int i = 0; i < line->count; i++) {
         FlexItem& child = line->items[i];
+
+        if (lineCrossSizeIsKnown && child.IsStretched(dir) &&
+            !child.ParticipatesInBaselineAlignment(dir)) {
+            continue;
+        }
         float paddingBorderSum =
             CrossAxisSum(child.padding + child.border, dir);
 
@@ -11633,10 +11804,10 @@ void CalculateChildrenBaseLines(TaffyTree* tree, SizeFOpt nodeSize,
             LayoutOutput out = tree->ComputeChildLayout(
                 child.node, ItemLayoutInput(c, child, RunMode::PerformLayout,
                                             RequestedAxis::Both, known, avail));
-            float baseline = UnwrapOr(out.baselines.first, out.size.h);
-            if (IsScrollContainer(child.overflow.y)) {
-                baseline = F32Max(0.0f, F32Min(baseline, out.size.h));
-            }
+            float baseline =
+                UnwrapOr(ChildFirstBaseline(out.baselines.first, out.size.h,
+                                            child.overflow.y),
+                         out.size.h);
             child.baseline = baseline + child.margin.top;
         }
     }
@@ -11733,22 +11904,12 @@ void DetermineUsedCrossSize(TaffyTree* tree, Vec<FlexLine>* lines,
 
         for (int i = 0; i < line.count; i++) {
             FlexItem& child = line.items[i];
-            const Style& cs = tree->GetStyle(child.node);
-
-            bool crossIsStretch = child.sizeStyle.Cross(dir).IsStretch();
             float used;
-            if (!child.marginIsAuto.CrossStart(dir) &&
-                !child.marginIsAuto.CrossEnd(dir) &&
-                (crossIsStretch ||
-                 (child.alignSelf.keyword == AlignItemsKeyword::Stretch &&
-                  cs.size.Cross(dir).IsAuto()))) {
+            if (child.IsStretched(dir)) {
+                const Style& cs = tree->GetStyle(child.node);
 
-                RectF padding = cs.padding
-                                    .ResolveOrZero(c.nodeInnerSize.w, calc);
-                RectF border = cs.border.ResolveOrZero(c.nodeInnerSize.w, calc);
-                SizeF pbSum = (padding + border).SumAxes();
                 SizeF boxSizingAdjustment =
-                    BoxSizingAdjustment(cs.boxSizing, pbSum);
+                    child.BoxSizingAdjustment(cs.boxSizing);
                 SizeFOpt maxSizeIgnoringAspectRatio =
                     MaybeAdd(cs.maxSize.MaybeResolve(c.nodeInnerSize, calc),
                              boxSizingAdjustment);
@@ -11973,33 +12134,25 @@ void AlignFlexLinesPerAlignContent(Vec<FlexLine>* lines, const AlgoConstants& c,
 
 void CalculateFlexItem(TaffyTree* tree, FlexItem* item, float* totalOffsetMain,
                        float totalOffsetCross, float lineOffsetCross,
-                       RectF* totalOverflowRect, const AlgoConstants& c,
-                       Vec<OofCandidate>* oofPool) {
+                       RectF* totalOverflowRect,
+                       const ScrollableOverflowContainer& overflowContainer,
+                       const AlgoConstants& c, Vec<OofCandidate>* oofPool) {
     FlexDirection direction = c.dir;
     Direction layoutDirection = c.layoutDirection;
     SizeF containerSize = c.containerSize;
-    bool mainDefinite = c.hasDefiniteMainSize || item->flexBasisIsDefinite;
-    bool crossDefinite = ItemCrossIsDefinite(c, *item);
-    LayoutInput childInput;
-    childInput.runMode = RunMode::PerformLayout;
-    childInput.sizingMode = SizingMode::ContentSize;
-    childInput.axis = RequestedAxis::Both;
-    childInput.knownDimensions = AsOptional(item->targetSize);
-    childInput.knownDimensionsAreDefiniteW =
-        IsRow(direction) ? mainDefinite : crossDefinite;
-    childInput.knownDimensionsAreDefiniteH =
-        IsRow(direction) ? crossDefinite : mainDefinite;
-    childInput.parentSize = c.nodeInnerSize;
 
     SizeF childMarginSum = item->margin.SumAxes();
-    childInput.availableSpace =
+    SizeAvail childAvailable =
         SizeAvail::Definite({F32Max(0.0f, containerSize.w - childMarginSum.w),
                              F32Max(0.0f, containerSize.h - childMarginSum.h)});
-    childInput.verticalMarginsAreCollapsible = LineBool::False();
+    LayoutInput childInput =
+        ItemLayoutInput(c, *item, RunMode::PerformLayout, RequestedAxis::Both,
+                        AsOptional(item->targetSize), childAvailable);
     LayoutOutput layoutOutput =
         tree->ComputeChildLayout(item->node, childInput);
     SizeF size = layoutOutput.size;
-    RectF scrollableOverflowRect = layoutOutput.scrollableOverflowRect;
+    const ScrollableOverflow scrollableOverflowRect =
+        layoutOutput.scrollableOverflowRect;
 
     bool isRtlRow = IsRow(direction) && IsRtl(layoutDirection);
     bool isRtlColumn = IsColumn(direction) && IsRtl(layoutDirection);
@@ -12020,10 +12173,10 @@ void CalculateFlexItem(TaffyTree* tree, FlexItem* item, float* totalOffsetMain,
         totalOffsetCross + item->offsetCross + effectiveLineOffsetCross +
         CrossStart(item->margin, direction) + crossRelativeInset;
 
-    float innerBaseline = UnwrapOr(layoutOutput.baselines.first, size.h);
-    if (IsRow(direction) && IsScrollContainer(item->overflow.y)) {
-        innerBaseline = F32Max(0.0f, F32Min(innerBaseline, size.h));
-    }
+    float innerBaseline =
+        UnwrapOr(ChildFirstBaseline(layoutOutput.baselines.first, size.h,
+                                    item->overflow.y),
+                 size.h);
     if (IsRow(direction)) {
         float baselineOffsetCross = totalOffsetCross + item->offsetCross +
                                     effectiveLineOffsetCross +
@@ -12068,19 +12221,18 @@ void CalculateFlexItem(TaffyTree* tree, FlexItem* item, float* totalOffsetMain,
         *totalOffsetMain += advance;
     }
 
-    PointF contributionLocation =
-        IsRtl(layoutDirection)
-            ? PointF{containerSize.w - (location.x + size.w) - c.border.right,
-                     location.y - c.border.top}
-            : PointF{location.x - c.border.left, location.y - c.border.top};
+    PointF contributionLocation = {location.x - c.paddingBoxInset.left,
+                                   location.y - c.paddingBoxInset.top};
     *totalOverflowRect =
         totalOverflowRect->Union(ComputeScrollableOverflowContribution(
-            contributionLocation, size, scrollableOverflowRect, item->overflow,
-            item->contain, c.isScrollContainer));
+            contributionLocation, size, scrollableOverflowRect.Rect(),
+            item->border, item->overflow, item->contain, overflowContainer,
+            item->margin));
 }
 
 void CalculateLayoutLine(TaffyTree* tree, FlexLine* line,
                          float* totalOffsetCross, RectF* overflowRect,
+                         const ScrollableOverflowContainer& overflowContainer,
                          const AlgoConstants& c, Vec<OofCandidate>* oofPool) {
     FlexDirection direction = c.dir;
     Direction layoutDirection = c.layoutDirection;
@@ -12102,7 +12254,8 @@ void CalculateLayoutLine(TaffyTree* tree, FlexLine* line,
                              ? &line->items[line->count - 1 - i]
                              : &line->items[i];
         CalculateFlexItem(tree, item, &totalOffsetMain, *totalOffsetCross,
-                          lineOffsetCross, overflowRect, c, oofPool);
+                          lineOffsetCross, overflowRect, overflowContainer, c,
+                          oofPool);
     }
 
     if (!isRtlColumn) {
@@ -12110,8 +12263,12 @@ void CalculateLayoutLine(TaffyTree* tree, FlexLine* line,
     }
 }
 
-RectF FinalLayoutPass(TaffyTree* tree, Vec<FlexLine>* lines,
-                      const AlgoConstants& c, Vec<OofCandidate>* oofPool) {
+ScrollableOverflow FinalLayoutPass(TaffyTree* tree, Vec<FlexLine>* lines,
+                                   const AlgoConstants& c,
+                                   Vec<OofCandidate>* oofPool) {
+    ScrollableOverflowContainer overflowContainer = {
+        c.isScrollContainer, c.ScrollClientSize(), c.ScrollOriginReversed(),
+        c.padding};
     float totalOffsetCross =
         (c.isColumn && IsRtl(c.layoutDirection))
             ? c.containerSize.w - CrossEnd(c.contentBoxInset, c.dir)
@@ -12122,21 +12279,11 @@ RectF FinalLayoutPass(TaffyTree* tree, Vec<FlexLine>* lines,
     for (int i = 0; i < len(lines); i++) {
         FlexLine& line =
             c.isWrapReverse ? (*lines)[len(lines) - 1 - i] : (*lines)[i];
-        CalculateLayoutLine(tree, &line, &totalOffsetCross, &overflowRect, c,
-                            oofPool);
+        CalculateLayoutLine(tree, &line, &totalOffsetCross, &overflowRect,
+                            overflowContainer, c, oofPool);
     }
-
-    if (c.isScrollContainer) {
-        overflowRect.right +=
-            IsRtl(c.layoutDirection)
-                ? c.contentBoxInset.left - c.border.left - c.scrollbarGutter.x
-                : c.contentBoxInset.right - c.border.right -
-                      c.scrollbarGutter.x;
-        overflowRect.bottom +=
-            c.contentBoxInset.bottom - c.border.bottom - c.scrollbarGutter.y;
-    }
-
-    return overflowRect;
+    return FinalizeInFlowScrollableOverflow(overflowRect, overflowContainer,
+                                            c.layoutDirection);
 }
 
 void CollectOofCandidates(TaffyTree* tree, NodeId node, const AlgoConstants& c,
@@ -12276,16 +12423,59 @@ void CollectOofCandidates(TaffyTree* tree, NodeId node, const AlgoConstants& c,
     }
 }
 
+static LayoutOutput ComputeEmptyContainerLayout(TaffyTree* tree,
+                                                const LayoutInput& inputs,
+                                                AlgoConstants constants) {
+    FlexDirection dir = constants.dir;
+    Vec<FlexLine> noLines;
+    Optf innerMain = Main(constants.nodeInnerSize, dir);
+    if (IsSome(innerMain)) {
+        float outerMain =
+            innerMain + MainAxisSum(constants.contentBoxInset, dir);
+        SetMain(&constants.innerContainerSize, dir, innerMain);
+        SetMain(&constants.containerSize, dir, outerMain);
+    } else {
+        SizeAvail space = DetermineAvailableSpace(
+            inputs.knownDimensions, inputs.availableSpace, constants);
+        DetermineContainerMainSize(tree, space, &noLines, &constants);
+    }
+    if (inputs.runMode == RunMode::ComputeSize &&
+        inputs.axis == ToRequestedAxis(MainAxis(dir))) {
+        SizeF size = SizeF::Zero();
+        SetMain(&size, dir, Main(constants.containerSize, dir));
+        return LayoutOutput::FromOuterSize(size);
+    }
+    DetermineContainerCrossSize(&noLines, inputs.knownDimensions, &constants);
+
+    auto output = LayoutOutput::FromOuterSize(constants.containerSize);
+    SizeF clientSize = constants.ScrollClientSize();
+    RectF overflow = RectF::Zero();
+    if (IsRtl(constants.layoutDirection)) {
+        overflow.right = F32Max(clientSize.w, 0.0f);
+    }
+    output.scrollableOverflowRect = FinalizeScrollableOverflow(
+        overflow, clientSize, constants.ScrollOriginReversed(),
+        constants.isScrollContainer);
+
+    output.hasOofPositioningArea = true;
+    return output;
+}
+
 LayoutOutput ComputePreliminary(TaffyTree* tree, NodeId node,
                                 const LayoutInput& inputs) {
     SizeFOpt knownDimensions = inputs.knownDimensions;
     SizeFOpt parentSize = inputs.parentSize;
     RunMode runMode = inputs.runMode;
 
-    AlgoConstants constants = ComputeConstants(
-        tree, tree->GetStyle(node), knownDimensions,
-        inputs.knownDimensionsAreDefiniteW, inputs.knownDimensionsAreDefiniteH,
-        parentSize, inputs.availableSpace);
+    AlgoConstants constants =
+        ComputeConstants(tree, tree->GetStyle(node), knownDimensions,
+                         inputs.knownDimensionsAreDefiniteW,
+                         inputs.knownDimensionsAreDefiniteH, parentSize);
+
+    int childCount = tree->ChildCount(node);
+    if (childCount == 0) {
+        return ComputeEmptyContainerLayout(tree, inputs, constants);
+    }
 
     Vec<FlexItem> flexItems;
 
@@ -12293,7 +12483,7 @@ LayoutOutput ComputePreliminary(TaffyTree* tree, NodeId node,
     Vec<FlexLine> flexLines;
     VecUseExternalBuffer(flexLines, lineBuf);
 
-    GenerateAnonymousFlexItems(tree, node, constants, &flexItems);
+    GenerateAnonymousFlexItems(tree, node, childCount, constants, &flexItems);
 
     SizeAvail availableSpace = DetermineAvailableSpace(
         knownDimensions, inputs.availableSpace, constants);
@@ -12332,18 +12522,14 @@ LayoutOutput ComputePreliminary(TaffyTree* tree, NodeId node,
                 Main(resolvedGap, constants.dir));
     }
 
-    if (runMode == RunMode::ComputeSize) {
-        bool mainIsRequested =
-            (inputs.axis == RequestedAxis::Horizontal && constants.isRow) ||
-            (inputs.axis == RequestedAxis::Vertical && !constants.isRow);
-        if (mainIsRequested) {
-            SizeF size = SizeF::Zero();
-            SetMain(&size, constants.dir,
-                    Main(constants.containerSize, constants.dir));
-            VecReset(flexItems);
-            VecReset(flexLines);
-            return LayoutOutput::FromOuterSize(size);
-        }
+    if (runMode == RunMode::ComputeSize &&
+        inputs.axis == ToRequestedAxis(MainAxis(constants.dir))) {
+        SizeF size = SizeF::Zero();
+        SetMain(&size, constants.dir,
+                Main(constants.containerSize, constants.dir));
+        VecReset(flexItems);
+        VecReset(flexLines);
+        return LayoutOutput::FromOuterSize(size);
     }
 
     for (int i = 0; i < len(flexLines); i++) {
@@ -12352,7 +12538,7 @@ LayoutOutput ComputePreliminary(TaffyTree* tree, NodeId node,
 
     for (int i = 0; i < len(flexLines); i++) {
         DetermineHypotheticalCrossSize(tree, &flexLines[i], constants,
-                                       availableSpace);
+                                       knownDimensions, availableSpace);
     }
 
     CalculateChildrenBaseLines(tree, knownDimensions, availableSpace,
@@ -12380,7 +12566,7 @@ LayoutOutput ComputePreliminary(TaffyTree* tree, NodeId node,
     AlignFlexLinesPerAlignContent(&flexLines, constants, totalLineCrossSize);
 
     Vec<OofCandidate> oofPool;
-    RectF inflowOverflowRect =
+    ScrollableOverflow inflowOverflowRect =
         FinalLayoutPass(tree, &flexLines, constants, &oofPool);
 
     OofCandidates candidates;
@@ -12423,13 +12609,7 @@ LayoutOutput ComputePreliminary(TaffyTree* tree, NodeId node,
         firstVerticalBaseline = Some(chosen->baseline);
     }
 
-    RectF areaInset = constants.border;
-    if (IsRtl(constants.layoutDirection)) {
-        areaInset.left += constants.scrollbarGutter.x;
-    } else {
-        areaInset.right += constants.scrollbarGutter.x;
-    }
-    areaInset.bottom += constants.scrollbarGutter.y;
+    RectF areaInset = constants.paddingBoxInset;
 
     VecReset(flexItems);
     VecReset(flexLines);
@@ -12972,6 +13152,7 @@ struct GridItem {
     RectLpa margin;
     AlignSelf alignSelf;
     AlignSelf justifySelf;
+
     Optf baseline = None();
 
     float baselineShim = 0.0f;
@@ -14355,8 +14536,7 @@ float ItemMinimumContribution(GridItem* item, TaffyTree* tree,
                          !item->maxSize.Get(axis).IsAuto())) {
         Optf basis =
             axis == AbstractAxis::Inline ? gridAreaSize.w : gridAreaSize.h;
-        Optf maxBasis =
-            item->isCompressibleReplaced ? Or(basis, Some(0.0f)) : basis;
+        Optf maxBasis = item->isReplaced ? Or(basis, Some(0.0f)) : basis;
         float adjustment = Get(boxSizingAdjustment, axis);
         Optf minResolved =
             MaybeAdd(item->minSize.Get(axis).MaybeResolve(basis, calc),
@@ -14425,7 +14605,10 @@ float ItemMinimumContribution(GridItem* item, TaffyTree* tree,
             Optf limit = SpannedFixedTrackLimit(*item, axis, axisTracks,
                                                 Get(innerNodeSize, axis), calc);
             if (IsSome(limit)) {
-                limit = F32Max(limit, Get(paddingBorderSize, axis));
+                SizeF margins = MarginsAxisSumsWithBaselineShims(
+                    *item, gridAreaSize.w, calc);
+                limit = F32Max(limit - Get(margins, axis),
+                               Get(paddingBorderSize, axis));
             }
             size = Some(MaybeMin(minimumContribution, limit));
         } else {
@@ -14981,6 +15164,12 @@ void ResolveItemBaselines(TaffyTree* tree, AbstractAxis axis, GridItem* items,
             continue;
         }
 
+        auto marginBoxBaseline = [&](const GridItem& item) {
+            Optf marginTop = item.margin.top
+                                 .MaybeResolve(innerNodeSize.w, tree->calc);
+            return UnwrapOr(item.baseline, 0.0f) + UnwrapOr(marginTop, 0.0f);
+        };
+        float rowMaxBaseline = -INFINITY;
         for (int i = start; i < end; i++) {
             GridItem& item = items[i];
             if (!item.ParticipatesInBaselineAlignment()) {
@@ -14990,33 +15179,20 @@ void ResolveItemBaselines(TaffyTree* tree, AbstractAxis axis, GridItem* items,
                 item.node, SizeFOptNone(), innerNodeSize,
                 SizeAvail::MinContent(), SizingMode::InherentSize,
                 LineBool::False());
-            RectLpa topOnly = {LengthPercentageAuto::Zero(),
-                               LengthPercentageAuto::Zero(), item.margin.top,
-                               LengthPercentageAuto::Zero()};
-            float marginTop = topOnly.ResolveOrZero(innerNodeSize.w, tree->calc)
-                                  .top;
-
-            float baseline = UnwrapOr(out.baselines.first, out.size.h);
-            if (IsScrollContainer(item.overflow.y)) {
-                baseline = F32Max(0.0f, F32Min(baseline, out.size.h));
-            }
-            item.baseline = Some(baseline + marginTop);
+            float baseline =
+                UnwrapOr(ChildFirstBaseline(out.baselines.first, out.size.h,
+                                            item.overflow.y),
+                         out.size.h);
+            item.baseline = Some(baseline);
+            rowMaxBaseline = F32Max(rowMaxBaseline, marginBoxBaseline(item));
         }
 
-        float rowMaxBaseline = 0.0f;
         for (int i = start; i < end; i++) {
             if (!items[i].ParticipatesInBaselineAlignment()) {
                 continue;
             }
-            rowMaxBaseline =
-                F32Max(rowMaxBaseline, UnwrapOr(items[i].baseline, 0.0f));
-        }
-        for (int i = start; i < end; i++) {
-            if (!items[i].ParticipatesInBaselineAlignment()) {
-                continue;
-            }
-            items[i].baselineShim =
-                rowMaxBaseline - UnwrapOr(items[i].baseline, 0.0f);
+            items[i]
+                .baselineShim = rowMaxBaseline - marginBoxBaseline(items[i]);
         }
         start = end;
     }
@@ -16046,23 +16222,14 @@ AlignedAxis AlignItemWithinArea(LineF gridArea, AlignSelf alignmentStyle,
         }
     }
 
-    float start = gridArea.start + offsetWithinArea;
-    if (position == Position::Relative) {
-        Optf negEnd = insetEnd;
-        if (IsSome(negEnd)) {
-            negEnd = -negEnd;
-        }
-        Optf relativeInset =
-            IsRtl(direction) ? Or(negEnd, insetStart) : Or(insetStart, negEnd);
-        start += UnwrapOr(relativeInset, 0.0f);
-    }
-    return {start, resolvedMargin};
+    return {gridArea.start + offsetWithinArea, resolvedMargin};
 }
 
 struct AlignedItem {
     RectF overflowContribution;
     float yPosition = 0.0f;
     float height = 0.0f;
+    Optf baseline = None();
     int oofStart = 0;
     int oofCount = 0;
 };
@@ -16071,8 +16238,8 @@ AlignedItem AlignAndPositionItem(
     TaffyTree* tree, NodeId node, uint32_t order, RectF gridArea,
     SizeF containingBlock, AlignItems containerJustifyItems,
     AlignItems containerAlignItems, float baselineShim, Direction direction,
-    float containerBorderBoxWidth, RectF containerBorder,
-    bool containerIsScrollContainer, Vec<OofCandidate>* oofPool) {
+    RectF paddingBoxInset, const ScrollableOverflowContainer& overflowContainer,
+    Vec<OofCandidate>* oofPool) {
     CalcResolver calc = tree->calc;
     SizeF gridAreaSize = {gridArea.right - gridArea.left,
                           gridArea.bottom - gridArea.top};
@@ -16192,6 +16359,7 @@ AlignedItem AlignAndPositionItem(
         MaybeApplyAspectRatio(SizeFOpt{width, inherentSize.h}, aspectRatio);
 
     Optf height = sized.h;
+    bool heightIsDefinite = true;
     if (!IsSome(height)) {
         if (IsOutOfFlow(position) && IsSome(inset.top) &&
             IsSome(inset.bottom)) {
@@ -16201,18 +16369,20 @@ AlignedItem AlignAndPositionItem(
         } else if (keywordHeight.isSome) {
             if (keywordHeight.kind == SizingKeywordKind::Exact) {
                 height = Some(keywordHeight.exact);
-            } else if (IsSome(keywordMeasured.h)) {
-                height = keywordMeasured.h;
             } else {
-                AvailableSpace widthAvail =
-                    IsSome(width) ? AvailableSpace::Definite(width)
-                                  : AvailableSpace::Definite(
-                                        gridAreaMinusItemMarginsSize.w);
-                height = Some(tree->MeasureChildSize(
-                    node, {width, None()}, containingOpt,
-                    {widthAvail, keywordHeight.measure},
-                    SizingMode::InherentSize, AbsoluteAxis::Vertical,
-                    LineBool::False()));
+                heightIsDefinite = false;
+                height = keywordMeasured.h;
+                if (!IsSome(height)) {
+                    AvailableSpace widthAvail =
+                        IsSome(width) ? AvailableSpace::Definite(width)
+                                      : AvailableSpace::Definite(
+                                            gridAreaMinusItemMarginsSize.w);
+                    height = Some(tree->MeasureChildSize(
+                        node, {width, None()}, containingOpt,
+                        {widthAvail, keywordHeight.measure},
+                        SizingMode::InherentSize, AbsoluteAxis::Vertical,
+                        LineBool::False()));
+                }
             }
         } else if (IsSome(margin.top) && IsSome(margin.bottom) &&
                    verticalAlignment.keyword == AlignItemsKeyword::Stretch &&
@@ -16232,9 +16402,16 @@ AlignedItem AlignAndPositionItem(
         size = AsOptional(measured);
     }
 
-    LayoutOutput layoutOutput =
-        tree->PerformChildLayout(node, size, containingOpt, avail,
-                                 SizingMode::InherentSize, LineBool::False());
+    LayoutInput inputs;
+    inputs.runMode = RunMode::PerformLayout;
+    inputs.sizingMode = SizingMode::InherentSize;
+    inputs.axis = RequestedAxis::Both;
+    inputs.knownDimensions = size;
+    inputs.knownDimensionsAreDefiniteH = heightIsDefinite;
+    inputs.parentSize = containingOpt;
+    inputs.availableSpace = avail;
+    inputs.verticalMarginsAreCollapsible = LineBool::False();
+    LayoutOutput layoutOutput = tree->ComputeChildLayout(node, inputs);
 
     SizeF finalSize =
         MaybeClamp(UnwrapOr(size, layoutOutput.size), minSize, maxSize);
@@ -16246,13 +16423,18 @@ AlignedItem AlignAndPositionItem(
         {gridArea.top, gridArea.bottom}, verticalAlignment, finalSize.h,
         position, inset, true, margin, baselineShim, Direction::Ltr);
 
+    PointF relative = position == Position::Relative
+                          ? RelativePositionOffset(inset, direction)
+                          : PointF{};
+    PointF location = {xr.start + relative.x, yr.start + relative.y};
+
     SizeF scrollbarSize = {
         overflow.y == Overflow::Scroll ? scrollbarWidth : 0.0f,
         overflow.x == Overflow::Scroll ? scrollbarWidth : 0.0f};
 
     Layout layout;
     layout.order = order;
-    layout.location = {xr.start, yr.start};
+    layout.location = location;
     layout.size = finalSize;
     layout.scrollableOverflowRect = layoutOutput.scrollableOverflowRect;
     layout.scrollbarSize = scrollbarSize;
@@ -16263,18 +16445,18 @@ AlignedItem AlignAndPositionItem(
     tree->SetUnroundedLayout(node, layout);
 
     RectF contribution = ComputeScrollableOverflowContribution(
-        {IsRtl(direction) ? containerBorderBoxWidth - (xr.start + finalSize.w) -
-                                containerBorder.right
-                          : xr.start - containerBorder.left,
-         yr.start - containerBorder.top},
-        finalSize, layoutOutput.scrollableOverflowRect, overflow, contain,
-        containerIsScrollContainer);
+        {location.x - paddingBoxInset.left, location.y - paddingBoxInset.top},
+        finalSize, layoutOutput.scrollableOverflowRect.Rect(), border, overflow,
+        contain, overflowContainer, layout.margin);
     OofCandRange range;
     OofAppendRange(oofPool, &range, layoutOutput.oofCandidates);
     if (range.count > 0) {
-        OofTranslateRange(oofPool, range, {xr.start, yr.start});
+        OofTranslateRange(oofPool, range, location);
     }
-    return {contribution, yr.start, finalSize.h, range.start, range.count};
+    Optf baseline = ChildFirstBaseline(layoutOutput.baselines.first,
+                                       finalSize.h, overflow.y);
+    return {contribution, yr.start,    finalSize.h,
+            baseline,     range.start, range.count};
 }
 
 void StoreGridOofSnapshot(TaffyTree* tree, NodeId node, uint16_t colAuto,
@@ -16384,13 +16566,14 @@ LayoutOutput ComputeGridLayout(TaffyTree* tree, NodeId node,
     PointF scrollbarGutter = {
         t.x == Overflow::Scroll ? style.scrollbarWidth : 0.0f,
         t.y == Overflow::Scroll ? style.scrollbarWidth : 0.0f};
-    RectF contentBoxInset = paddingBorder;
-    contentBoxInset.bottom += scrollbarGutter.y;
+    RectF paddingBoxInset = border;
+    paddingBoxInset.bottom += scrollbarGutter.y;
     if (direction == Direction::Ltr) {
-        contentBoxInset.right += scrollbarGutter.x;
+        paddingBoxInset.right += scrollbarGutter.x;
     } else {
-        contentBoxInset.left += scrollbarGutter.x;
+        paddingBoxInset.left += scrollbarGutter.x;
     }
+    RectF contentBoxInset = padding + paddingBoxInset;
 
     AlignContent alignContent =
         style.alignContent.keyword == AlignContentKeyword::Normal
@@ -16769,6 +16952,10 @@ LayoutOutput ComputeGridLayout(TaffyTree* tree, NodeId node,
                 rows.els, len(rows), alignContent, false);
 
     RectF itemOverflowRect = RectF::Zero();
+    SizeF scrollClientSize = containerBorderBox - paddingBoxInset.SumAxes();
+    ScrollOrigin reversed = {IsRtl(direction), false};
+    ScrollableOverflowContainer itemOverflowContainer = {
+        isScrollContainer, {scrollClientSize.w, 0.0f}, reversed, padding};
     Vec<OofCandidate> oofPool;
     OofCandidates oofCandidates;
     StoreGridOofSnapshot(tree, node, colSize.autoRepetitionCount,
@@ -16798,9 +16985,10 @@ LayoutOutput ComputeGridLayout(TaffyTree* tree, NodeId node,
         AlignedItem placed = AlignAndPositionItem(
             tree, item.node, (uint32_t)index, gridArea, containingBlock,
             justifyItems, alignItems, item.baselineShim, direction,
-            containerBorderBox.w, border, isScrollContainer, &oofPool);
+            paddingBoxInset, itemOverflowContainer, &oofPool);
         item.yPosition = placed.yPosition;
         item.height = placed.height;
+        item.baseline = placed.baseline;
         item.oofStart = placed.oofStart;
         item.oofCount = placed.oofCount;
         itemOverflowRect = itemOverflowRect.Union(placed.overflowContribution);
@@ -16940,27 +17128,13 @@ LayoutOutput ComputeGridLayout(TaffyTree* tree, NodeId node,
         order += 1;
     }
 
-    RectF absolutePositionInset = border;
-    if (IsRtl(direction)) {
-        absolutePositionInset.left += scrollbarGutter.x;
-    } else {
-        absolutePositionInset.right += scrollbarGutter.x;
-    }
-    absolutePositionInset.bottom += scrollbarGutter.y;
-
-    auto withEndPadding = [&](RectF overflowRect) {
-        if (isScrollContainer) {
-            overflowRect
-                .right += IsRtl(direction) ? padding.left : padding.right;
-            overflowRect.bottom += padding.bottom;
-        }
-        return overflowRect;
-    };
+    ScrollableOverflow scrollableOverflow = FinalizeInFlowScrollableOverflow(
+        itemOverflowRect,
+        {isScrollContainer, scrollClientSize, reversed, padding}, direction);
 
     LayoutOutput out;
     if (len(items) == 0) {
-        out = LayoutOutput::FromSizes(containerBorderBox,
-                                      withEndPadding(itemOverflowRect));
+        out = LayoutOutput::FromSizes(containerBorderBox, scrollableOverflow);
     } else {
 
         StableSort(items.els, len(items),
@@ -16986,16 +17160,14 @@ LayoutOutput ComputeGridLayout(TaffyTree* tree, NodeId node,
                 chosen->yPosition + UnwrapOr(chosen->baseline, chosen->height));
         }
         out = LayoutOutput::FromSizesAndBaselines(
-            containerBorderBox, withEndPadding(itemOverflowRect),
+            containerBorderBox, scrollableOverflow,
             BaselinesFromFirst(gridContainerBaseline));
     }
 
     out.oofCandidates = oofCandidates;
     out.hasOofPositioningArea = true;
-    out.oofPositioningArea.size = containerBorderBox - absolutePositionInset
-                                                           .SumAxes();
-    out.oofPositioningArea
-        .offset = {absolutePositionInset.left, absolutePositionInset.top};
+    out.oofPositioningArea.size = scrollClientSize;
+    out.oofPositioningArea.offset = {paddingBoxInset.left, paddingBoxInset.top};
 
     freeScratch();
     VecReset(oofPool);
@@ -17485,7 +17657,7 @@ OofBoxLayout LayoutOofBox(TaffyTree* tree, const OofCandidate& candidate,
                           SizeF areaSize, PointF areaOffset,
                           Direction direction, bool resolveGridArea,
                           NodeId gridOwner, PointOverflow containerOverflow,
-                          bool* cacheHit) {
+                          ScrollOrigin reversed, bool* cacheHit) {
     OofBoxLayout result;
     SizeF usedArea = areaSize;
     PointF usedOffset = areaOffset;
@@ -17601,11 +17773,12 @@ OofBoxLayout LayoutOofBox(TaffyTree* tree, const OofCandidate& candidate,
     SizeAvail childAvail =
         SizeAvail::Definite({availClamped.w, availClamped.h});
 
+    bool keywordHeightIsMeasured = false;
     if (sizeStyle.width.IsSizingKeyword() || sizeStyle.height
                                                  .IsSizingKeyword()) {
-        ResolveAbsoluteSizingKeywords(tree, candidate.node, &knownDimensions,
-                                      sizeStyle, usedArea, inset, margin,
-                                      SizingMode::ContentSize);
+        keywordHeightIsMeasured = ResolveAbsoluteSizingKeywords(
+            tree, candidate.node, &knownDimensions, sizeStyle, usedArea, inset,
+            margin, SizingMode::ContentSize);
         knownDimensions =
             MaybeClamp(MaybeApplyAspectRatio(knownDimensions, aspectRatio),
                        minSize, maxSize);
@@ -17653,6 +17826,8 @@ OofBoxLayout LayoutOofBox(TaffyTree* tree, const OofCandidate& candidate,
 
     LayoutInput layoutInput;
     layoutInput.knownDimensions = AsOptional(finalSize);
+    layoutInput.knownDimensionsAreDefiniteH =
+        IsSome(knownDimensions.h) && !keywordHeightIsMeasured;
     layoutInput.parentSize = AsOptional(usedArea);
     layoutInput.availableSpace = childAvail;
     layoutInput.sizingMode = SizingMode::ContentSize;
@@ -17697,25 +17872,29 @@ OofBoxLayout LayoutOofBox(TaffyTree* tree, const OofCandidate& candidate,
         result.surfaced = layoutOutput.oofCandidates;
     }
 
-    float relX = location.x - usedOffset.x;
-    PointF relativeLocation = {
-        IsRtl(direction) ? usedArea.w - relX - finalSize.w : relX,
-        location.y - usedOffset.y};
     result.layout = layout;
-    bool isScrollContainer = IsScrollContainer(containerOverflow.x) ||
-                             IsScrollContainer(containerOverflow.y);
+    ScrollableOverflowContainer container = {
+        IsScrollContainer(containerOverflow.x) ||
+            IsScrollContainer(containerOverflow.y),
+        areaSize, reversed, RectF::Zero()};
+    PointF relativeLocation = {location.x - areaOffset.x,
+                               location.y - areaOffset.y};
     result.overflowContribution = ComputeScrollableOverflowContribution(
-        relativeLocation, finalSize, layoutOutput.scrollableOverflowRect,
-        overflow, contain, isScrollContainer);
+        relativeLocation, finalSize, layoutOutput.scrollableOverflowRect.Rect(),
+        border, overflow, contain, container, RectF::Zero());
     return result;
 }
 
 void PerformOofLayout(TaffyTree* tree, NodeId nodeId, OofCandidates candidates,
                       SizeF areaSize, PointF areaOffset, Direction direction,
                       ContainingBlockClaims claims,
-                      PointOverflow containerOverflow, Vec<NodeId>* hoisted,
-                      OofCandidates* unclaimed, RectF* overflowOut) {
+                      PointOverflow containerOverflow, ScrollOrigin reversed,
+                      Vec<NodeId>* hoisted, OofCandidates* unclaimed,
+                      RectF* overflowOut) {
     RectF absoluteOverflowRect = RectF::Zero();
+    if (IsRtl(direction)) {
+        absoluteOverflowRect.right = F32Max(areaSize.w, 0.0f);
+    }
     if (candidates.IsEmpty()) {
         *overflowOut = absoluteOverflowRect;
         return;
@@ -17738,7 +17917,7 @@ void PerformOofLayout(TaffyTree* tree, NodeId nodeId, OofCandidates candidates,
         VecAppend(*hoisted, candidate.node);
         OofBoxLayout box =
             LayoutOofBox(tree, candidate, areaSize, areaOffset, direction, true,
-                         nodeId, containerOverflow, nullptr);
+                         nodeId, containerOverflow, reversed, nullptr);
         if (!box.surfaced.IsEmpty()) {
             box.surfaced.Translate(box.layout.location);
         }
@@ -17754,11 +17933,19 @@ void PerformOofLayout(TaffyTree* tree, NodeId nodeId, OofCandidates candidates,
                                    .Union(box.overflowContribution);
     }
 
-    *overflowOut = absoluteOverflowRect;
+    *overflowOut =
+        FinalizeScrollableOverflow(absoluteOverflowRect, areaSize, reversed,
+                                   IsScrollContainer(containerOverflow.x) ||
+                                       IsScrollContainer(containerOverflow.y))
+            .Rect();
 }
 
 void ComputeOofLayout(TaffyTree* tree, NodeId node, LayoutOutput* output) {
     if (!output->hasOofPositioningArea) {
+        return;
+    }
+    if (output->oofCandidates.IsEmpty()) {
+        tree->ClearHoistedChildren(node);
         return;
     }
     const Style& style = tree->GetStyle(node);
@@ -17770,14 +17957,18 @@ void ComputeOofLayout(TaffyTree* tree, NodeId node, LayoutOutput* output) {
     Vec<NodeId> hoisted;
     OofCandidates unclaimed;
     RectF overflow = RectF::Zero();
+    ScrollOrigin reversed = output->scrollableOverflowRect.Reversed();
     PerformOofLayout(tree, node, candidates, output->oofPositioningArea.size,
                      output->oofPositioningArea.offset, direction, claims,
-                     style.overflow, &hoisted, &unclaimed, &overflow);
+                     style.overflow, reversed, &hoisted, &unclaimed, &overflow);
     tree->ClearHoistedChildren(node);
     tree->AddHoistedChildren(node, hoisted);
     output->oofCandidates = unclaimed;
-    output->scrollableOverflowRect = output->scrollableOverflowRect
-                                         .Union(overflow);
+    output->scrollableOverflowRect = FinalizeScrollableOverflow(
+        output->scrollableOverflowRect.Rect().Union(overflow),
+        output->oofPositioningArea.size, reversed,
+        IsScrollContainer(style.overflow.x) ||
+            IsScrollContainer(style.overflow.y));
 }
 
 }
@@ -17812,9 +18003,10 @@ void ComputeRootLayout(TaffyTree* tree, NodeId root, SizeAvail availableSpace) {
             AxisStaticPosition::FromEdge(0.0f, AxisStaticEdge::Start);
 
         PointOverflow icbOverflow = {Overflow::Visible, Overflow::Visible};
-        OofBoxLayout box = LayoutOofBox(tree, self, {icbSize.w, icbSize.h},
-                                        {0.0f, 0.0f}, rootDirection, false,
-                                        root, icbOverflow, &rootIsCached);
+        OofBoxLayout box =
+            LayoutOofBox(tree, self, {icbSize.w, icbSize.h}, {0.0f, 0.0f},
+                         rootDirection, false, root, icbOverflow,
+                         {IsRtl(rootDirection), false}, &rootIsCached);
         layout = box.layout;
         candidates = box.surfaced;
     } else {
@@ -17923,7 +18115,8 @@ void ComputeRootLayout(TaffyTree* tree, NodeId root, SizeAvail availableSpace) {
         RectF overflow = RectF::Zero();
         PerformOofLayout(tree, root, candidates, areaSize, areaOffset,
                          rootDirection, ContainingBlockClaims::All(),
-                         tailStyle.overflow, &hoisted, &unclaimed, &overflow);
+                         tailStyle.overflow, {IsRtl(rootDirection), false},
+                         &hoisted, &unclaimed, &overflow);
         if (!rootIsCached) {
             tree->AddHoistedChildren(root, hoisted);
         }
@@ -17932,7 +18125,10 @@ void ComputeRootLayout(TaffyTree* tree, NodeId root, SizeAvail availableSpace) {
 
 LayoutOutput ComputeHiddenLayout(TaffyTree* tree, NodeId node) {
     tree->CacheClear(node);
-    tree->SetUnroundedLayout(node, Layout::WithOrder(0));
+    Layout hidden = Layout::WithOrder(0);
+    tree->SetUnroundedLayout(node, hidden);
+
+    tree->SetFinalLayout(node, hidden);
 
     int n = tree->ChildCount(node);
     for (int i = 0; i < n; i++) {
@@ -17980,18 +18176,17 @@ static void RoundLayoutInner(TaffyTree* tree, NodeId nodeId, float cumulativeX,
     layout.padding.bottom =
         F32Round(cumulativeY + unrounded.size.h) -
         F32Round(cumulativeY + unrounded.size.h - unrounded.padding.bottom);
-    layout.scrollableOverflowRect
-        .left = F32Round(cumulativeX + unrounded.scrollableOverflowRect.left) -
-                F32Round(cumulativeX);
-    layout.scrollableOverflowRect.right =
-        F32Round(cumulativeX + unrounded.scrollableOverflowRect.right) -
-        F32Round(cumulativeX);
-    layout.scrollableOverflowRect
-        .top = F32Round(cumulativeY + unrounded.scrollableOverflowRect.top) -
-               F32Round(cumulativeY);
-    layout.scrollableOverflowRect.bottom =
-        F32Round(cumulativeY + unrounded.scrollableOverflowRect.bottom) -
-        F32Round(cumulativeY);
+    auto overflow = unrounded.scrollableOverflowRect;
+    auto roundEdge = [](float offset, float edge) {
+        float rounded = F32Round(offset + edge) - F32Round(offset);
+        return rounded == 0.0f ? copysignf(rounded, edge) : rounded;
+    };
+    RectF rect = {roundEdge(cumulativeX, overflow.Left()),
+                  roundEdge(cumulativeX, overflow.Right()),
+                  roundEdge(cumulativeY, overflow.Top()),
+                  roundEdge(cumulativeY, overflow.Bottom())};
+    layout.scrollableOverflowRect =
+        ScrollableOverflow::New(rect, overflow.Reversed());
 
     tree->SetFinalLayout(nodeId, layout);
 
@@ -18121,12 +18316,17 @@ LayoutOutput ComputeLeafLayout(const LayoutInput& inputs, const Style& style,
     bool isRtl = IsRtl(style.direction);
     float startPadding = isRtl ? padding.right : padding.left;
     float endPadding = isRtl ? padding.left : padding.right;
-    out.scrollableOverflowRect = {
-        0.0f,
-        startPadding + measuredSize.w + (isScrollContainer ? endPadding : 0.0f),
-        0.0f,
-        padding.top + measuredSize.h +
-            (isScrollContainer ? padding.bottom : 0.0f)};
+    SizeF clientSize =
+        size - border.SumAxes() - SizeF{scrollbarGutter.x, scrollbarGutter.y};
+    float clientWidth = F32Max(clientSize.w, 0.0f);
+    float contentEnd =
+        startPadding + measuredSize.w + (isScrollContainer ? endPadding : 0.0f);
+    RectF rect = {isRtl ? F32Min(clientWidth - contentEnd, 0.0f) : 0.0f,
+                  isRtl ? clientWidth : contentEnd, 0.0f,
+                  padding.top + measuredSize.h +
+                      (isScrollContainer ? padding.bottom : 0.0f)};
+    out.scrollableOverflowRect = FinalizeScrollableOverflow(
+        rect, clientSize, {isRtl, false}, isScrollContainer);
     out.marginsCanCollapseThrough = !hasStylesPreventingBeingCollapsedThrough &&
                                     size.h == 0.0f && measuredSize.h == 0.0f;
     return out;
@@ -18144,6 +18344,8 @@ AlignContentKeyword ApplyAlignmentFallback(float freeSpace, int numItems,
     if (numItems <= 1 || freeSpace <= 0.0f) {
         switch (keyword) {
             case AlignContentKeyword::Stretch:
+                keyword = AlignContentKeyword::FlexStart;
+                break;
             case AlignContentKeyword::SpaceBetween:
                 keyword = AlignContentKeyword::FlexStart;
                 isSafe = true;
@@ -18209,11 +18411,14 @@ float ComputeAlignmentOffset(float freeSpace, int numItems, float gap,
     }
 }
 
-RectF ComputeScrollableOverflowContribution(PointF location, SizeF size,
-                                            RectF scrollableOverflowRect,
-                                            PointOverflow overflow,
-                                            Contain contain,
-                                            bool parentIsScrollContainer) {
+RectF ComputeScrollableOverflowContribution(
+    PointF location, SizeF size, RectF scrollableOverflowRect, RectF border,
+    PointOverflow overflow, Contain contain,
+    const ScrollableOverflowContainer& container, RectF margin) {
+    scrollableOverflowRect.left += border.left;
+    scrollableOverflowRect.right += border.left;
+    scrollableOverflowRect.top += border.top;
+    scrollableOverflowRect.bottom += border.top;
     bool isScrollContainer =
         IsScrollContainer(overflow.x) || IsScrollContainer(overflow.y);
 
@@ -18234,12 +18439,74 @@ RectF ComputeScrollableOverflowContribution(PointF location, SizeF size,
         propagatesY ? F32Min(0.0f, scrollableOverflowRect.top) : 0.0f};
     RectF contribution = {location.x + startExtent.x, location.x + endExtent.w,
                           location.y + startExtent.y, location.y + endExtent.h};
-    bool whollyUnreachable =
-        contribution.right <= 0.0f || contribution.bottom <= 0.0f;
-    if (parentIsScrollContainer && whollyUnreachable) {
+    if (!container.isScrollContainer) {
+        return contribution;
+    }
+    bool outsideX = container.reversed.x ? contribution.left >= container.size.w
+                                         : contribution.right <= 0.0f;
+    bool outsideY = container.reversed.y ? contribution.top >= container.size.h
+                                         : contribution.bottom <= 0.0f;
+    if (outsideX || outsideY) {
         return RectF::Zero();
     }
+
+    auto padding = container.padding;
+    if (container.reversed.x) {
+        contribution.left =
+            F32Min(contribution.left,
+                   location.x - F32Max(0.0f, padding.left + margin.left));
+    } else {
+        contribution.right = F32Max(
+            contribution.right,
+            location.x + size.w + F32Max(0.0f, padding.right + margin.right));
+    }
+    if (container.reversed.y) {
+        contribution
+            .top = F32Min(contribution.top,
+                          location.y - F32Max(0.0f, padding.top + margin.top));
+    } else {
+        contribution.bottom = F32Max(
+            contribution.bottom,
+            location.y + size.h + F32Max(0.0f, padding.bottom + margin.bottom));
+    }
     return contribution;
+}
+
+ScrollableOverflow FinalizeScrollableOverflow(RectF rect, SizeF size,
+                                              ScrollOrigin reversed,
+                                              bool isScrollContainer) {
+    if (!isScrollContainer) {
+        return ScrollableOverflow::New(rect);
+    }
+    if (reversed.x) {
+        rect.right = F32Min(rect.right, F32Max(size.w, 0.0f));
+    } else {
+        rect.left = 0.0f;
+    }
+    if (reversed.y) {
+        rect.bottom = F32Min(rect.bottom, F32Max(size.h, 0.0f));
+    } else {
+        rect.top = 0.0f;
+    }
+    return ScrollableOverflow::New(rect, reversed);
+}
+
+ScrollableOverflow FinalizeInFlowScrollableOverflow(
+    RectF rect, const ScrollableOverflowContainer& container,
+    Direction direction) {
+    float clientWidth = F32Max(container.size.w, 0.0f);
+    bool rtl = IsRtl(direction);
+    if (rtl) {
+        rect.right = F32Max(rect.right, clientWidth);
+    }
+    if (container.isScrollContainer) {
+        const RectF padding = container.padding;
+        rect = rect.Union(
+            {rtl ? F32Min(clientWidth - padding.left, 0.0f) : 0.0f,
+             rtl ? clientWidth : padding.right, 0.0f, padding.bottom});
+    }
+    return FinalizeScrollableOverflow(rect, container.size, container.reversed,
+                                      container.isScrollContainer);
 }
 
 }
@@ -18270,7 +18537,7 @@ static Optf MaybeResolveRaw(CompactLength raw, Optf context,
             break;
     }
     if (raw.IsCalc() && IsSome(context)) {
-        return Some(calc.Resolve(raw.CalcValue(), context));
+        return Some(calc.Resolve(raw.CalcHandleValue(), context));
     }
     return None();
 }
@@ -18532,7 +18799,7 @@ static Optf TrackSizingDefiniteValue(CompactLength raw, Optf parentSize,
             break;
     }
     if (raw.IsCalc() && IsSome(parentSize)) {
-        return Some(calc.Resolve(raw.CalcValue(), parentSize));
+        return Some(calc.Resolve(raw.CalcHandleValue(), parentSize));
     }
     return None();
 }
@@ -18554,7 +18821,7 @@ Optf MaxTrackSizingFunction::DefiniteLimit(Optf parentSize,
     }
     if (raw.IsFitContentCalc()) {
         return IsSome(parentSize)
-                   ? Some(calc.Resolve(raw.CalcValue(), parentSize))
+                   ? Some(calc.Resolve(raw.CalcHandleValue(), parentSize))
                    : None();
     }
     return DefiniteValue(parentSize, calc);
@@ -19128,7 +19395,7 @@ const char* TaffyTree::GetDebugLabel(NodeId node) const {
 
 bool TaffyTree::CacheGet(NodeId node, const LayoutInput& input,
                          LayoutOutput* out) const {
-    NodeData* d = Get(node);
+    const NodeData* d = Get(node);
     return d ? d->cache.Get(input, out) : false;
 }
 
@@ -19205,6 +19472,10 @@ LayoutOutput TaffyTree::ComputeBlockChildLayout(NodeId node, LayoutInput inputs,
         out = ComputeHiddenLayout(this, node);
     } else if (!hasChildren) {
 
+        if (inputs.runMode == RunMode::PerformLayout && len(d->hoisted)) {
+            VecReset(d->hoisted);
+        }
+
         if (measureFn) {
             out = measureFn(inputs, node, d->hasContext ? d->context : nullptr,
                             &d->style, measureUserData);
@@ -19230,6 +19501,11 @@ LayoutOutput TaffyTree::ComputeBlockChildLayout(NodeId node, LayoutInput inputs,
 
     if (inputs.runMode == RunMode::PerformLayout) {
         ComputeOofLayout(this, node, &out);
+        if (baselineFn) {
+            Optf baseline =
+                baselineFn(GetNodeContext(node), out.size, measureUserData);
+            if (IsSome(baseline)) out.baselines.first = baseline;
+        }
     }
 
     d->cache.StoreWithKey(key, inputs, out);
@@ -19292,14 +19568,17 @@ LayoutOutput TaffyTree::PerformChildLayout(
 }
 
 void TaffyTree::ComputeLayoutWithMeasure(NodeId node, SizeAvail availableSpace,
-                                         MeasureFn measure, void* userData) {
+                                         MeasureFn measure, void* userData,
+                                         BaselineFn baseline) {
     measureFn = measure;
+    baselineFn = baseline;
     measureUserData = userData;
     ComputeRootLayout(this, node, availableSpace);
     if (useRounding) {
         RoundLayout(this, node);
     }
     measureFn = nullptr;
+    baselineFn = nullptr;
     measureUserData = nullptr;
 }
 
@@ -19318,10 +19597,10 @@ static void PrintNode(TaffyTree* tree, NodeId node, bool hasSibling,
         "overflow: l:%g r:%g t:%g b:%g",
         Str(linesString), Str(fork), Str(displayStr), (double)layout.location.x,
         (double)layout.location.y, (double)layout.size.w, (double)layout.size.h,
-        (double)layout.scrollableOverflowRect.left,
-        (double)layout.scrollableOverflowRect.right,
-        (double)layout.scrollableOverflowRect.top,
-        (double)layout.scrollableOverflowRect.bottom));
+        (double)layout.scrollableOverflowRect.Left(),
+        (double)layout.scrollableOverflowRect.Right(),
+        (double)layout.scrollableOverflowRect.Top(),
+        (double)layout.scrollableOverflowRect.Bottom()));
     base::log(
         base::fmt(" border: l:%g r:%g t:%g b:%g, "
                   "padding: l:%g r:%g t:%g b:%g] (%llu)\n",
@@ -19437,7 +19716,7 @@ bool CacheKey::SizeIsValidFor(CacheKey other) const {
            entryAxis == (other.parentSize & kBothSignBitsMask);
 }
 
-bool Cache::Get(const LayoutInput& input, LayoutOutput* out) {
+bool Cache::Get(const LayoutInput& input, LayoutOutput* out) const {
     if (!ModeMatches(input)) {
         return false;
     }
@@ -19448,7 +19727,7 @@ void Cache::Store(const LayoutInput& input, const LayoutOutput& output) {
     StoreWithKey(CacheKey::From(input), input, output);
 }
 
-bool Cache::GetWithKey(CacheKey key, RunMode runMode, LayoutOutput* out) {
+bool Cache::GetWithKey(CacheKey key, RunMode runMode, LayoutOutput* out) const {
     switch (runMode) {
         case RunMode::PerformLayout:
             if ((presentMask & kFinalBit) && finalLayoutEntry.key == key) {
@@ -19719,11 +19998,13 @@ static bool DisclaimSpeechResponsibility(int argc, char** argv, int* status) {
 const PlatFacts kPlatFacts = {
     .secondaryIsCommand = true,
     .wordDeleteStopsAtWhitespace = false,
+    .plainVerticalMoveReachesEdge = true,
 
     .showsWindowControls = false,
     .scrollBounce = true,
     .overscrollPhaselessStops = true,
     .monoFontName = "Menlo",
+    .monoFontAlternates = {"Monaco", "Courier New"},
     .shellDataDir = "/Library/Application Support",
     .shellPlatformName = "macos",
     .exePath = ExePath,
@@ -19869,6 +20150,7 @@ bool PlatSelfUsage(uint64_t* cpu100ns, uint64_t* memBytes) {
 #line 1 "src/base_posix.cpp"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -19972,6 +20254,11 @@ bool PlatFileExists(const char* path) {
     return stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
 }
 
+bool PlatFileIsRegular(const char* path) {
+    struct stat st = {};
+    return path && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 void PlatGetCwd(char* out, int cap) {
     if (!out || cap <= 0) {
         return;
@@ -20001,7 +20288,8 @@ bool PlatCanonicalPath(const char* path, char* out, int cap) {
     return true;
 }
 
-int PlatListDir(const char* dir, DirEntry* out, int max) {
+int PlatListDir(const char* dir, DirEntry* out, int max, bool* failed) {
+    if (failed) *failed = true;
     if (!dir || !out || max <= 0) {
         return 0;
     }
@@ -20010,8 +20298,14 @@ int PlatListDir(const char* dir, DirEntry* out, int max) {
         return 0;
     }
     int n = 0;
-    struct dirent* ent = nullptr;
-    while (n < max && (ent = readdir(d)) != nullptr) {
+    if (failed) *failed = false;
+    while (n < max) {
+        errno = 0;
+        const struct dirent* ent = readdir(d);
+        if (!ent) {
+            if (failed) *failed = errno != 0;
+            break;
+        }
         Str name = Str(ent->d_name);
         if (StrEq(name, StrL(".")) || StrEq(name, StrL(".."))) {
             continue;
@@ -20325,6 +20619,10 @@ bool PlatFileExists(const char* path) {
            (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+bool PlatFileIsRegular(const char* path) {
+    return PlatFileExists(path);
+}
+
 void PlatGetCwd(char* out, int cap) {
     if (!out || cap <= 0) {
         return;
@@ -20457,7 +20755,8 @@ bool PlatVisitEnv(void (*visit)(Str name, Str value, void* user), void* user) {
     return true;
 }
 
-int PlatListDir(const char* dir, DirEntry* out, int max) {
+int PlatListDir(const char* dir, DirEntry* out, int max, bool* failed) {
+    if (failed) *failed = true;
     if (!dir || !out || max <= 0) {
         return 0;
     }
@@ -20465,6 +20764,10 @@ int PlatListDir(const char* dir, DirEntry* out, int max) {
     WIN32_FIND_DATAW fd = {};
     HANDLE h = FindFirstFileW(ToCWstrTemp(pattern), &fd);
     if (h == INVALID_HANDLE_VALUE) {
+        if (failed && GetLastError() == ERROR_FILE_NOT_FOUND &&
+            PlatDirExists(dir)) {
+            *failed = false;
+        }
         return 0;
     }
     int n = 0;
@@ -20488,6 +20791,7 @@ int PlatListDir(const char* dir, DirEntry* out, int max) {
                      fd.ftLastWriteTime.dwLowDateTime;
         n++;
     } while (n < max && FindNextFileW(h, &fd));
+    if (failed) *failed = n < max && GetLastError() != ERROR_NO_MORE_FILES;
     FindClose(h);
     return n;
 }
@@ -20565,6 +20869,7 @@ const PlatFacts kPlatFacts = {
     .pathsCaseFold = true,
     .isWindows = true,
     .monoFontName = "Consolas",
+    .monoFontAlternates = {"Cascadia Mono", "Courier New"},
     .shellDataDir = "\\AppData\\Roaming",
     .shellPlatformName = "windows",
     .exePath = ExePath,

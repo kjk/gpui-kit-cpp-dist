@@ -2199,6 +2199,9 @@ bool PlatSecondaryIsCommand() {
 bool PlatWordDeleteStopsAtWhitespace() {
     return kPlatFacts.wordDeleteStopsAtWhitespace;
 }
+bool PlatPlainVerticalMoveReachesEdge() {
+    return kPlatFacts.plainVerticalMoveReachesEdge;
+}
 bool PlatShowsWindowControls() {
     return kPlatFacts.showsWindowControls;
 }
@@ -2222,6 +2225,9 @@ bool PlatOverscrollPhaselessStops() {
 }
 const char* PlatMonoFontName() {
     return kPlatFacts.monoFontName;
+}
+const char* const* PlatMonoFontAlternates() {
+    return kPlatFacts.monoFontAlternates;
 }
 const char* PlatShellDataDir() {
     return kPlatFacts.shellDataDir;
@@ -17220,11 +17226,13 @@ static bool DisclaimSpeechResponsibility(int argc, char** argv, int* status) {
 const PlatFacts kPlatFacts = {
     .secondaryIsCommand = true,
     .wordDeleteStopsAtWhitespace = false,
+    .plainVerticalMoveReachesEdge = true,
 
     .showsWindowControls = false,
     .scrollBounce = true,
     .overscrollPhaselessStops = true,
     .monoFontName = "Menlo",
+    .monoFontAlternates = {"Monaco", "Courier New"},
     .shellDataDir = "/Library/Application Support",
     .shellPlatformName = "macos",
     .exePath = ExePath,
@@ -17370,6 +17378,7 @@ bool PlatSelfUsage(uint64_t* cpu100ns, uint64_t* memBytes) {
 #line 1 "src/base_posix.cpp"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -17473,6 +17482,11 @@ bool PlatFileExists(const char* path) {
     return stat(path, &st) == 0 && !S_ISDIR(st.st_mode);
 }
 
+bool PlatFileIsRegular(const char* path) {
+    struct stat st = {};
+    return path && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 void PlatGetCwd(char* out, int cap) {
     if (!out || cap <= 0) {
         return;
@@ -17502,7 +17516,8 @@ bool PlatCanonicalPath(const char* path, char* out, int cap) {
     return true;
 }
 
-int PlatListDir(const char* dir, DirEntry* out, int max) {
+int PlatListDir(const char* dir, DirEntry* out, int max, bool* failed) {
+    if (failed) *failed = true;
     if (!dir || !out || max <= 0) {
         return 0;
     }
@@ -17511,8 +17526,14 @@ int PlatListDir(const char* dir, DirEntry* out, int max) {
         return 0;
     }
     int n = 0;
-    struct dirent* ent = nullptr;
-    while (n < max && (ent = readdir(d)) != nullptr) {
+    if (failed) *failed = false;
+    while (n < max) {
+        errno = 0;
+        const struct dirent* ent = readdir(d);
+        if (!ent) {
+            if (failed) *failed = errno != 0;
+            break;
+        }
         Str name = Str(ent->d_name);
         if (StrEq(name, StrL(".")) || StrEq(name, StrL(".."))) {
             continue;
@@ -17826,6 +17847,10 @@ bool PlatFileExists(const char* path) {
            (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+bool PlatFileIsRegular(const char* path) {
+    return PlatFileExists(path);
+}
+
 void PlatGetCwd(char* out, int cap) {
     if (!out || cap <= 0) {
         return;
@@ -17958,7 +17983,8 @@ bool PlatVisitEnv(void (*visit)(Str name, Str value, void* user), void* user) {
     return true;
 }
 
-int PlatListDir(const char* dir, DirEntry* out, int max) {
+int PlatListDir(const char* dir, DirEntry* out, int max, bool* failed) {
+    if (failed) *failed = true;
     if (!dir || !out || max <= 0) {
         return 0;
     }
@@ -17966,6 +17992,10 @@ int PlatListDir(const char* dir, DirEntry* out, int max) {
     WIN32_FIND_DATAW fd = {};
     HANDLE h = FindFirstFileW(ToCWstrTemp(pattern), &fd);
     if (h == INVALID_HANDLE_VALUE) {
+        if (failed && GetLastError() == ERROR_FILE_NOT_FOUND &&
+            PlatDirExists(dir)) {
+            *failed = false;
+        }
         return 0;
     }
     int n = 0;
@@ -17989,6 +18019,7 @@ int PlatListDir(const char* dir, DirEntry* out, int max) {
                      fd.ftLastWriteTime.dwLowDateTime;
         n++;
     } while (n < max && FindNextFileW(h, &fd));
+    if (failed) *failed = n < max && GetLastError() != ERROR_NO_MORE_FILES;
     FindClose(h);
     return n;
 }
@@ -18066,6 +18097,7 @@ const PlatFacts kPlatFacts = {
     .pathsCaseFold = true,
     .isWindows = true,
     .monoFontName = "Consolas",
+    .monoFontAlternates = {"Cascadia Mono", "Courier New"},
     .shellDataDir = "\\AppData\\Roaming",
     .shellPlatformName = "windows",
     .exePath = ExePath,

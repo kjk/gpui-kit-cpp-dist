@@ -174,6 +174,7 @@ void StrCopyZ(char* dst, int cap, const char* src);
 
 bool PlatDirExists(const char* path);
 bool PlatFileExists(const char* path);
+bool PlatFileIsRegular(const char* path);
 void PlatGetCwd(char* out, int cap);
 bool PlatCanonicalPath(const char* path, char* out, int cap);
 void PlatGetExeDir(char* out, int cap);
@@ -203,7 +204,8 @@ struct DirEntry {
     uint64_t modified = 0;
 };
 
-int PlatListDir(const char* dir, DirEntry* out, int max);
+int PlatListDir(const char* dir, DirEntry* out, int max,
+                bool* failed = nullptr);
 int PlatCoreCount();
 bool PlatSelfUsage(uint64_t* cpu100ns, uint64_t* memBytes);
 
@@ -215,6 +217,8 @@ struct PlatFacts {
     bool secondaryIsCommand = false;
 
     bool wordDeleteStopsAtWhitespace = true;
+
+    bool plainVerticalMoveReachesEdge = false;
 
     bool showsWindowControls = true;
 
@@ -232,6 +236,8 @@ struct PlatFacts {
 
     bool autoHideScrollbars = true;
     const char* monoFontName = "DejaVu Sans Mono";
+    const char* monoFontAlternates[4] = {"Noto Sans Mono", "Liberation Mono",
+                                         "Ubuntu Mono", nullptr};
 
     const char* shellDataDir = "/.local/share";
 
@@ -259,6 +265,7 @@ bool PlatPathsCaseFold();
 bool PlatIsWindows();
 bool PlatSecondaryIsCommand();
 bool PlatWordDeleteStopsAtWhitespace();
+bool PlatPlainVerticalMoveReachesEdge();
 bool PlatShowsWindowControls();
 bool PlatTitleBarCloseIsElement();
 float PlatCaretWidth();
@@ -267,6 +274,7 @@ bool PlatCleanOnEscape();
 bool PlatScrollBounceTouch();
 bool PlatOverscrollPhaselessStops();
 const char* PlatMonoFontName();
+const char* const* PlatMonoFontAlternates();
 const char* PlatShellDataDir();
 const char* PlatShellPlatformName();
 bool PlatBlockSelectUsesControl();
@@ -1524,6 +1532,22 @@ using base::SizeF;
 using base::Str;
 using base::Vec;
 
+enum class FloatDirection : uint8_t;
+
+struct FloatInsets {
+    float left = 0.0f;
+    float right = 0.0f;
+
+    constexpr float Sum() const { return left + right; }
+    FloatInsets Max(FloatInsets other) const;
+    constexpr float& operator[](FloatDirection direction);
+    constexpr float operator[](FloatDirection direction) const;
+};
+
+inline constexpr FloatInsets operator+(FloatInsets a, FloatInsets b) {
+    return {a.left + b.left, a.right + b.right};
+}
+
 using Optf = float;
 
 inline constexpr uint32_t kOptfNoneBits = 0x7fc0beefu;
@@ -1586,6 +1610,10 @@ inline float F32Min(float a, float b) {
         return a;
     }
     return a < b ? a : b;
+}
+
+inline FloatInsets FloatInsets::Max(FloatInsets other) const {
+    return {F32Max(left, other.left), F32Max(right, other.right)};
 }
 
 inline float F32Round(float v) {
@@ -1848,6 +1876,23 @@ Slice<T> SliceOne(Arena* a, const T& v) {
 
 namespace taffy {
 
+struct CalcHandle {
+    static CalcHandle FromPtr(const void* ptr) {
+        return FromBits((uint64_t)(uintptr_t)ptr);
+    }
+
+    static constexpr CalcHandle FromBits(uint64_t bits) {
+        return CalcHandle(bits);
+    }
+
+    constexpr uint64_t Bits() const { return bits; }
+    const void* Ptr() const { return (const void*)(uintptr_t)bits; }
+
+  private:
+    uint64_t bits;
+    explicit constexpr CalcHandle(uint64_t bits) : bits(bits) {}
+};
+
 struct CompactLength {
     uint64_t bits = 0;
 
@@ -1883,9 +1928,10 @@ struct CompactLength {
         return __builtin_bit_cast(float, (uint32_t)(bits >> 32));
     }
 
-    const void* CalcValue() const {
-        return (const void*)(uintptr_t)(bits & ~kCalcTagMask);
+    CalcHandle CalcHandleValue() const {
+        return CalcHandle::FromBits(bits & ~kCalcTagMask);
     }
+    const void* CalcValue() const { return CalcHandleValue().Ptr(); }
 
     bool IsCalc() const { return (bits & kCalcTagMask) == 0; }
     bool IsFitContentCalc() const {
@@ -1896,6 +1942,10 @@ struct CompactLength {
     bool IsLengthOrPercentage() const {
         uint64_t t = Tag();
         return t == kLengthTag || t == kPercentTag;
+    }
+    bool IsLengthPercentageOrCalc() const {
+        uint64_t t = Tag();
+        return t == kLengthTag || t == kPercentTag || t == kCalcTag;
     }
     bool IsAuto() const { return Tag() == kAutoTag; }
     bool IsMinContent() const { return Tag() == kMinContentTag; }
@@ -1975,10 +2025,16 @@ struct CompactLength {
     static CompactLength Content() { return FromTag(kContentTag); }
     static CompactLength Zero() { return Length(0.0f); }
 
-    static CompactLength Calc(const void* p) { return FromPtr(p); }
+    static CompactLength Calc(CalcHandle handle) { return {handle.Bits()}; }
+    static CompactLength Calc(const void* p) {
+        return Calc(CalcHandle::FromPtr(p));
+    }
 
+    static CompactLength FitContentCalc(CalcHandle handle) {
+        return CompactLength{handle.Bits() | kFitContentCalcTag};
+    }
     static CompactLength FitContentCalc(const void* p) {
-        return CompactLength{(uint64_t)(uintptr_t)p | kFitContentCalcTag};
+        return FitContentCalc(CalcHandle::FromPtr(p));
     }
 };
 
@@ -1992,13 +2048,24 @@ inline bool operator!=(CompactLength a, CompactLength b) {
 
 using CalcResolverFn = float (*)(const void* handle, float parentSize,
                                  void* ctx);
+using CalcHandleResolverFn = float (*)(CalcHandle handle, float parentSize,
+                                       void* ctx);
 
 struct CalcResolver {
     CalcResolverFn fn = nullptr;
     void* ctx = nullptr;
+    CalcHandleResolverFn handleFn = nullptr;
+
+    float Resolve(CalcHandle handle, float parentSize) const {
+        if (handleFn) {
+            return handleFn(handle, parentSize, ctx);
+        }
+        bool fitsPointer = handle.Bits() == (uint64_t)(uintptr_t)handle.Bits();
+        return fn && fitsPointer ? fn(handle.Ptr(), parentSize, ctx) : 0.0f;
+    }
 
     float Resolve(const void* handle, float parentSize) const {
-        return fn ? fn(handle, parentSize, ctx) : 0.0f;
+        return Resolve(CalcHandle::FromPtr(handle), parentSize);
     }
 };
 
@@ -2008,7 +2075,7 @@ inline Optf ResolvedPercentageSize(CompactLength cl, float parentSize,
         return Some(cl.Value() * parentSize);
     }
     if (cl.IsCalc()) {
-        return Some(calc.Resolve(cl.CalcValue(), parentSize));
+        return Some(calc.Resolve(cl.CalcHandleValue(), parentSize));
     }
     return None();
 }
@@ -2022,8 +2089,11 @@ struct LengthPercentage {
     static LengthPercentage Percent(float v) {
         return {CompactLength::Percent(v)};
     }
+    static LengthPercentage Calc(CalcHandle handle) {
+        return {CompactLength::Calc(handle)};
+    }
     static LengthPercentage Calc(const void* p) {
-        return {CompactLength::Calc(p)};
+        return Calc(CalcHandle::FromPtr(p));
     }
     static LengthPercentage Zero() { return {CompactLength::Zero()}; }
 };
@@ -2038,8 +2108,11 @@ struct LengthPercentageAuto {
         return {CompactLength::Percent(v)};
     }
     static LengthPercentageAuto Auto() { return {CompactLength::Auto()}; }
+    static LengthPercentageAuto Calc(CalcHandle handle) {
+        return {CompactLength::Calc(handle)};
+    }
     static LengthPercentageAuto Calc(const void* p) {
-        return {CompactLength::Calc(p)};
+        return Calc(CalcHandle::FromPtr(p));
     }
     static LengthPercentageAuto Zero() { return {CompactLength::Zero()}; }
     static LengthPercentageAuto From(LengthPercentage lp) { return {lp.raw}; }
@@ -2069,13 +2142,21 @@ struct Dimension {
     static Dimension FitContentPercent(float limit) {
         return {CompactLength::FitContentPercent(limit)};
     }
+    static Dimension FitContentCalc(CalcHandle handle) {
+        return {CompactLength::FitContentCalc(handle)};
+    }
     static Dimension FitContentCalc(const void* p) {
-        return {CompactLength::FitContentCalc(p)};
+        return FitContentCalc(CalcHandle::FromPtr(p));
     }
     static Dimension Stretch() { return {CompactLength::Stretch()}; }
 
     static Dimension Content() { return {CompactLength::Content()}; }
-    static Dimension Calc(const void* p) { return {CompactLength::Calc(p)}; }
+    static Dimension Calc(CalcHandle handle) {
+        return {CompactLength::Calc(handle)};
+    }
+    static Dimension Calc(const void* p) {
+        return Calc(CalcHandle::FromPtr(p));
+    }
     static Dimension Zero() { return {CompactLength::Zero()}; }
     static Dimension From(LengthPercentage lp) { return {lp.raw}; }
     static Dimension From(LengthPercentageAuto lp) { return {lp.raw}; }
@@ -2496,6 +2577,19 @@ enum class FloatDirection : uint8_t {
     Left = 0,
     Right = 1
 };
+
+constexpr FloatDirection OppositeFloatDirection(FloatDirection direction) {
+    return direction == FloatDirection::Left ? FloatDirection::Right
+                                             : FloatDirection::Left;
+}
+
+constexpr float& FloatInsets::operator[](FloatDirection direction) {
+    return direction == FloatDirection::Left ? left : right;
+}
+
+constexpr float FloatInsets::operator[](FloatDirection direction) const {
+    return direction == FloatDirection::Left ? left : right;
+}
 
 constexpr bool IsFloated(Float f) {
     return f == Float::Left || f == Float::Right;
@@ -2959,15 +3053,18 @@ struct MaxTrackSizingFunction {
     static MaxTrackSizingFunction FitContentPercent(float v) {
         return {CompactLength::FitContentPercent(v)};
     }
+    static MaxTrackSizingFunction FitContentCalc(CalcHandle handle) {
+        return {CompactLength::FitContentCalc(handle)};
+    }
     static MaxTrackSizingFunction FitContentCalc(const void* p) {
-        return {CompactLength::FitContentCalc(p)};
+        return FitContentCalc(CalcHandle::FromPtr(p));
     }
     static MaxTrackSizingFunction FitContent(LengthPercentage lp) {
         if (lp.raw.Tag() == CompactLength::kPercentTag) {
             return FitContentPercent(lp.raw.Value());
         }
         if (lp.raw.IsCalc()) {
-            return FitContentCalc(lp.raw.CalcValue());
+            return FitContentCalc(lp.raw.CalcHandleValue());
         }
         return FitContentPx(lp.raw.Value());
     }
@@ -3010,7 +3107,7 @@ struct MaxTrackSizingFunction {
                 break;
         }
         if (raw.IsFitContentCalc() && IsSome(parentSize)) {
-            return Some(calc.Resolve(raw.CalcValue(), parentSize));
+            return Some(calc.Resolve(raw.CalcHandleValue(), parentSize));
         }
         return None();
     }
@@ -3123,7 +3220,8 @@ struct TrackSizingFunction {
     MaxTrackSizingFunction MaxSizingFunction() const { return max; }
 
     bool HasFixedComponent() const {
-        return min.raw.IsLengthOrPercentage() || max.raw.IsLengthOrPercentage();
+        return min.raw.IsLengthPercentageOrCalc() ||
+               max.raw.IsLengthPercentageOrCalc();
     }
 };
 
@@ -3762,13 +3860,60 @@ struct OofPositioningArea {
     PointF offset;
 };
 
+struct ScrollOrigin {
+    bool x = false;
+    bool y = false;
+};
+
+struct ScrollableOverflow {
+    static ScrollableOverflow New(RectF rect, ScrollOrigin reversed = {}) {
+        ScrollableOverflow out;
+        out.packed = rect;
+        out.packed.right = WithSign(rect.right, reversed.x);
+        out.packed.bottom = WithSign(rect.bottom, reversed.y);
+        return out;
+    }
+
+    RectF Rect() const { return {Left(), Right(), Top(), Bottom()}; }
+    float Left() const { return packed.left; }
+    float Right() const { return WithSign(packed.right, false); }
+    float Top() const { return packed.top; }
+    float Bottom() const { return WithSign(packed.bottom, false); }
+    ScrollOrigin Reversed() const {
+        return {IsNegative(packed.right), IsNegative(packed.bottom)};
+    }
+    ScrollableOverflow Transpose() const {
+        ScrollableOverflow out;
+        out.packed = {packed.top, packed.bottom, packed.left, packed.right};
+        return out;
+    }
+    bool operator==(ScrollableOverflow other) const {
+        return Bits(packed.left) == Bits(other.packed.left) &&
+               Bits(packed.right) == Bits(other.packed.right) &&
+               Bits(packed.top) == Bits(other.packed.top) &&
+               Bits(packed.bottom) == Bits(other.packed.bottom);
+    }
+
+  private:
+    RectF packed;
+    static constexpr uint32_t kSign = 0x80000000u;
+    static uint32_t Bits(float value) {
+        return __builtin_bit_cast(uint32_t, value);
+    }
+    static bool IsNegative(float value) { return (Bits(value) & kSign) != 0; }
+    static float WithSign(float value, bool negative) {
+        uint32_t bits = (Bits(value) & ~kSign) | (negative ? kSign : 0u);
+        return __builtin_bit_cast(float, bits);
+    }
+};
+
 struct LayoutOutput {
 
     LayoutOutput() = default;
 
     SizeF size;
 
-    RectF scrollableOverflowRect;
+    ScrollableOverflow scrollableOverflowRect;
 
     Baselines baselines;
 
@@ -3785,13 +3930,21 @@ struct LayoutOutput {
     static LayoutOutput Hidden() { return {}; }
 
     static LayoutOutput FromSizesAndBaselines(SizeF size,
-                                              RectF scrollableOverflowRect,
+                                              ScrollableOverflow overflow,
                                               Baselines baselines) {
         LayoutOutput out;
         out.size = size;
-        out.scrollableOverflowRect = scrollableOverflowRect;
+        out.scrollableOverflowRect = overflow;
         out.baselines = baselines;
         return out;
+    }
+    static LayoutOutput FromSizesAndBaselines(SizeF size, RectF rect,
+                                              Baselines baselines) {
+        return FromSizesAndBaselines(size, ScrollableOverflow::New(rect),
+                                     baselines);
+    }
+    static LayoutOutput FromSizes(SizeF size, ScrollableOverflow overflow) {
+        return FromSizesAndBaselines(size, overflow, BaselinesNone());
     }
     static LayoutOutput FromSizes(SizeF size, RectF scrollableOverflowRect) {
         return FromSizesAndBaselines(size, scrollableOverflowRect,
@@ -3809,7 +3962,7 @@ struct Layout {
     PointF location;
     SizeF size;
 
-    RectF scrollableOverflowRect;
+    ScrollableOverflow scrollableOverflowRect;
 
     SizeF scrollbarSize;
     RectF border;
@@ -3841,12 +3994,18 @@ struct Layout {
     float ContentBoxY() const { return location.y + border.top + padding.top; }
 
     float ScrollWidth() const {
-        return F32Max(0.0f, scrollableOverflowRect.right +
+        if (scrollableOverflowRect.Reversed().x) {
+            return -scrollableOverflowRect.Left();
+        }
+        return F32Max(0.0f, scrollableOverflowRect.Right() +
                                 F32Min(scrollbarSize.w, size.w) - size.w +
                                 border.left + border.right);
     }
     float ScrollHeight() const {
-        return F32Max(0.0f, scrollableOverflowRect.bottom +
+        if (scrollableOverflowRect.Reversed().y) {
+            return -scrollableOverflowRect.Top();
+        }
+        return F32Max(0.0f, scrollableOverflowRect.Bottom() +
                                 F32Min(scrollbarSize.h, size.h) - size.h +
                                 border.top + border.bottom);
     }
@@ -3887,7 +4046,7 @@ struct Cache {
 
     uint16_t presentMask = 0;
 
-    uint16_t recentlyUsedEntries = 0;
+    mutable uint16_t recentlyUsedEntries = 0;
     uint8_t nextMeasureEntry = 0;
 
     bool isEmpty = true;
@@ -3916,10 +4075,10 @@ struct Cache {
         return (uint16_t)(1u << (i + 1));
     }
 
-    bool Get(const LayoutInput& input, LayoutOutput* out);
+    bool Get(const LayoutInput& input, LayoutOutput* out) const;
     void Store(const LayoutInput& input, const LayoutOutput& output);
 
-    bool GetWithKey(CacheKey key, RunMode runMode, LayoutOutput* out);
+    bool GetWithKey(CacheKey key, RunMode runMode, LayoutOutput* out) const;
     void StoreWithKey(CacheKey key, const LayoutInput& input,
                       const LayoutOutput& output);
 
@@ -3975,6 +4134,8 @@ using MeasureFn = LayoutOutput (*)(const LayoutInput& inputs, NodeId node,
                                    void* nodeContext, const Style* style,
                                    void* userData);
 
+using BaselineFn = Optf (*)(void* nodeContext, SizeF size, void* userData);
+
 struct NodeData {
     Style style;
 
@@ -4009,6 +4170,7 @@ struct TaffyTree {
     bool useRounding = true;
 
     MeasureFn measureFn = nullptr;
+    BaselineFn baselineFn = nullptr;
     void* measureUserData = nullptr;
 
     Arena* styleArena = nullptr;
@@ -4063,7 +4225,8 @@ struct TaffyTree {
     bool Dirty(NodeId node) const;
 
     void ComputeLayoutWithMeasure(NodeId node, SizeAvail availableSpace,
-                                  MeasureFn measure, void* userData);
+                                  MeasureFn measure, void* userData,
+                                  BaselineFn baseline = nullptr);
     void ComputeLayout(NodeId node, SizeAvail availableSpace);
 
     void PrintTree(NodeId root);
@@ -4526,13 +4689,14 @@ OofBoxLayout LayoutOofBox(TaffyTree* tree, const OofCandidate& candidate,
                           SizeF areaSize, PointF areaOffset,
                           Direction direction, bool resolveGridArea,
                           NodeId gridOwner, PointOverflow containerOverflow,
-                          bool* cacheHit);
+                          ScrollOrigin reversed, bool* cacheHit);
 
 void PerformOofLayout(TaffyTree* tree, NodeId nodeId, OofCandidates candidates,
                       SizeF areaSize, PointF areaOffset, Direction direction,
                       ContainingBlockClaims claims,
-                      PointOverflow containerOverflow, Vec<NodeId>* hoisted,
-                      OofCandidates* unclaimed, RectF* overflowOut);
+                      PointOverflow containerOverflow, ScrollOrigin reversed,
+                      Vec<NodeId>* hoisted, OofCandidates* unclaimed,
+                      RectF* overflowOut);
 
 float ResolveStaticOffsetAxis(AxisStaticPosition position, float size,
                               float marginStart, float marginEnd);
@@ -4645,6 +4809,15 @@ inline PointF RelativePositionOffset(RectFOpt inset, Direction direction) {
     return {UnwrapOr(dx, 0.0f), UnwrapOr(Or(inset.top, negBottom), 0.0f)};
 }
 
+inline Optf ChildFirstBaseline(Optf firstBaseline, float height,
+                               Overflow overflowY) {
+    if (IsScrollContainer(overflowY)) {
+        return Some(
+            F32Max(0.0f, F32Min(UnwrapOr(firstBaseline, height), height)));
+    }
+    return firstBaseline;
+}
+
 inline AlignItemsKeyword ResolveSelfAlignmentSafety(AlignItems alignment,
                                                     bool overflows) {
     if (alignment.safety == AlignmentSafety::Safe && overflows) {
@@ -4699,11 +4872,24 @@ int GridPlaceForTest(TaffyTree* tree, NodeId parent, uint16_t explicitColCount,
                      GridPlacementForTest* out, int cap, uint16_t* outColCounts,
                      uint16_t* outRowCounts);
 
-RectF ComputeScrollableOverflowContribution(PointF location, SizeF size,
-                                            RectF scrollableOverflowRect,
-                                            PointOverflow overflow,
-                                            Contain contain,
-                                            bool parentIsScrollContainer);
+struct ScrollableOverflowContainer {
+    bool isScrollContainer = false;
+    SizeF size;
+    ScrollOrigin reversed;
+    RectF padding;
+};
+
+RectF ComputeScrollableOverflowContribution(
+    PointF location, SizeF size, RectF scrollableOverflowRect, RectF border,
+    PointOverflow overflow, Contain contain,
+    const ScrollableOverflowContainer& container, RectF margin = {});
+
+ScrollableOverflow FinalizeScrollableOverflow(RectF rect, SizeF size,
+                                              ScrollOrigin reversed,
+                                              bool isScrollContainer);
+ScrollableOverflow FinalizeInFlowScrollableOverflow(
+    RectF rect, const ScrollableOverflowContainer& container,
+    Direction direction);
 
 }
 
@@ -4760,7 +4946,7 @@ inline SizingKeywordResolution ResolveSizingKeyword(Dimension style,
                 out.isSome = true;
                 out.kind = SizingKeywordKind::Measure;
                 out.measure = AvailableSpace::Definite(
-                    calc.Resolve(style.raw.CalcValue(), percentBasis));
+                    calc.Resolve(style.raw.CalcHandleValue(), percentBasis));
             }
             break;
         case CompactLength::kFitContentKeywordTag:
@@ -4783,7 +4969,7 @@ inline SizingKeywordResolution ResolveSizingKeyword(Dimension style,
     return out;
 }
 
-inline void ResolveAbsoluteSizingKeywords(TaffyTree* tree, NodeId node,
+inline bool ResolveAbsoluteSizingKeywords(TaffyTree* tree, NodeId node,
                                           SizeFOpt* knownDimensions,
                                           SizeDim sizeStyle, SizeF areaSize,
                                           RectFOpt inset, RectFOpt margin,
@@ -4817,7 +5003,7 @@ inline void ResolveAbsoluteSizingKeywords(TaffyTree* tree, NodeId node,
             {keywordWidth.measure, keywordHeight.measure}, sizingMode,
             LineBool::False());
         *knownDimensions = AsOptional(measured);
-        return;
+        return true;
     }
 
     if (keywordWidth.isSome) {
@@ -4842,8 +5028,10 @@ inline void ResolveAbsoluteSizingKeywords(TaffyTree* tree, NodeId node,
                 node, *knownDimensions, AsOptional(areaSize),
                 {widthAvail, keywordHeight.measure}, sizingMode,
                 AbsoluteAxis::Vertical, LineBool::False()));
+            return true;
         }
     }
+    return false;
 }
 
 }
