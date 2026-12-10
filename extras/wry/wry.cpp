@@ -9407,6 +9407,7 @@ bool PlatSelfUsage(uint64_t* cpu100ns, uint64_t* memBytes) {
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -9489,6 +9490,20 @@ FILE* PlatFileOpen(Str path, const char* mode) {
         return nullptr;
     }
     return fopen(StrDupTemp(path).s, mode);
+}
+
+FILE* PlatFileOpenRegular(Str path) {
+    if (len(path) <= 0) return nullptr;
+    TempStr name = StrDupTemp(path);
+    if (!PlatFileIsRegular(name.s)) return nullptr;
+
+    int fd = open(name.s, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return nullptr;
+    struct stat st = {};
+    FILE* file =
+        fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "rb") : nullptr;
+    if (!file) close(fd);
+    return file;
 }
 
 bool PlatFileRemove(Str path) {
@@ -9746,6 +9761,7 @@ const PlatFacts kPlatFacts = {
 #if GPUI_OS_WINDOWS
 #line 1 "src/base_win.cpp"
 
+#include <io.h>
 #include <psapi.h>
 
 namespace base {
@@ -9844,6 +9860,19 @@ FILE* PlatFileOpen(Str path, const char* mode) {
         wmode[i] = (WCHAR)(unsigned char)mode[i];
     }
     return _wfopen(ToCWstrTemp(path), wmode);
+}
+
+FILE* PlatFileOpenRegular(Str path) {
+    if (len(path) <= 0 || !PlatFileIsRegular(StrDupTemp(path).s)) {
+        return nullptr;
+    }
+    FILE* file = PlatFileOpen(path, "rb");
+    if (file &&
+        GetFileType((HANDLE)_get_osfhandle(_fileno(file))) != FILE_TYPE_DISK) {
+        fclose(file);
+        return nullptr;
+    }
+    return file;
 }
 
 bool PlatFileRemove(Str path) {

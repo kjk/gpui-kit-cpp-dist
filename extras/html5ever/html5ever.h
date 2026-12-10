@@ -146,6 +146,7 @@ TempStr StrDupTemp(Str s);
 TempStr ReadBoundedFileTemp(Str path, int limit);
 
 FILE* PlatFileOpen(Str path, const char* mode);
+FILE* PlatFileOpenRegular(Str path);
 bool PlatFileRemove(Str path);
 
 bool PlatFileRename(Str from, Str to);
