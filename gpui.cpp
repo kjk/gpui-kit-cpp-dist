@@ -295923,6 +295923,16 @@ static bool ClipboardPut(HWND hwnd, const UINT* formats, HGLOBAL* hs, int n) {
     return false;
 }
 
+static bool ClipboardOpen(HWND hwnd) {
+    for (int i = 0; i < 16; i++) {
+        if (OpenClipboard(hwnd)) {
+            return true;
+        }
+        Sleep(8);
+    }
+    return false;
+}
+
 static void GlobalsFree(HGLOBAL* hs, int n) {
     for (int k = 0; k < n; k++) {
         if (hs[k]) {
@@ -295956,7 +295966,7 @@ bool PlatClipboardHasPaths(Window* win) {
 }
 
 void PlatClipboardClear(Window* win) {
-    if (OpenClipboard(Hwnd(win))) {
+    if (ClipboardOpen(Hwnd(win))) {
         EmptyClipboard();
         CloseClipboard();
     }
@@ -295977,7 +295987,7 @@ bool PlatClipboardSetImage(Window* win, const uint8_t* png, int pngLen) {
 }
 
 Str PlatClipboardGetText(Arena* a, Window* win) {
-    if (!OpenClipboard(Hwnd(win))) {
+    if (!ClipboardOpen(Hwnd(win))) {
         return {};
     }
     Str out = {};
@@ -296069,7 +296079,7 @@ static Str ClipboardReadPaths(Arena* a, HANDLE handle) {
 ClipboardItem PlatClipboardGetItem(Arena* a, Window* win) {
     ClipboardItem out;
     out.text = PlatClipboardGetText(a, win);
-    if (!OpenClipboard(Hwnd(win))) {
+    if (!ClipboardOpen(Hwnd(win))) {
         return out;
     }
     HANDLE dib = GetClipboardData(CF_DIBV5);
