@@ -2196,6 +2196,9 @@ bool PlatIsWindows() {
 bool PlatSecondaryIsCommand() {
     return kPlatFacts.secondaryIsCommand;
 }
+bool PlatKbdApple() {
+    return kPlatFacts.kbdApple;
+}
 bool PlatWordDeleteStopsAtWhitespace() {
     return kPlatFacts.wordDeleteStopsAtWhitespace;
 }
@@ -9176,6 +9179,7 @@ const PlatFacts kPlatFacts = {
 namespace base {
 
 const PlatFacts kPlatFacts = {
+    .kbdApple = true,
     .scrollBounce = true,
     .scrollBounceTouch = true,
 };
@@ -9310,6 +9314,7 @@ static bool DisclaimSpeechResponsibility(int argc, char** argv, int* status) {
 
 const PlatFacts kPlatFacts = {
     .secondaryIsCommand = true,
+    .kbdApple = true,
     .wordDeleteStopsAtWhitespace = false,
     .plainVerticalMoveReachesEdge = true,
 

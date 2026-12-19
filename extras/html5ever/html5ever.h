@@ -219,6 +219,8 @@ struct PlatFacts {
 
     bool secondaryIsCommand = false;
 
+    bool kbdApple = false;
+
     bool wordDeleteStopsAtWhitespace = true;
 
     bool plainVerticalMoveReachesEdge = false;
@@ -267,6 +269,7 @@ char PlatPathSep();
 bool PlatPathsCaseFold();
 bool PlatIsWindows();
 bool PlatSecondaryIsCommand();
+bool PlatKbdApple();
 bool PlatWordDeleteStopsAtWhitespace();
 bool PlatPlainVerticalMoveReachesEdge();
 bool PlatShowsWindowControls();
