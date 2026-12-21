@@ -292067,6 +292067,7 @@ struct WinTouchpad;
 struct PlatWindow {
     HWND hwnd = nullptr;
     int cornerPreference = -1;
+    bool frameExtended = false;
     HWND nativeOverlay = nullptr;
     HWND nativeOverlayInput = nullptr;
     bool nativeOverlayWantsInput = false;
@@ -292293,6 +292294,12 @@ static bool ClientDecorated(Window* win) {
 static void ConfigureDwmCorners(Window* win, HWND hwnd) {
     if (!ClientDecorated(win) || !win->plat) {
         return;
+    }
+
+    if (!win->plat->frameExtended) {
+        MARGINS margins = {0, 0, 1, 0};
+        DwmExtendFrameIntoClientArea(hwnd, &margins);
+        win->plat->frameExtended = true;
     }
 
     int preference = RuntimeStyleNow(win->app).windowRadius > 0 ? 2 : 1;
