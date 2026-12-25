@@ -1,5 +1,7 @@
 #include "Story.h"
 
+#include <ctype.h>
+
 // editor_preview.rs, the sample the Rust story loads into its editor.
 static const char* kEditorCode =
     "use gpui_kit::{Context, IntoElement, ParentElement, Render, Styled, "
@@ -143,6 +145,12 @@ static const char* kCompletionWords[] = {
     "flag", "profile", "file_loader", "fallback", "dialog_log", "catalog",
 };
 
+// Snippets, offered next to the words: their label and what they insert.
+static const char* kCompletionSnippets[][2] = {
+    {"clamp", "clamp(${1:value}, ${2:min}, ${3:max})"},
+    {"for", "for ${1:item} in ${2:items} {\n\tprintln!(\"{$1}\");$0\n}"},
+};
+
 static bool StoryStartsWithIgnoreCase(Str label, Str query) {
     if (len(query) > len(label) || !label.s || !query.s) {
         return len(query) == 0;
@@ -197,6 +205,19 @@ static int StoryCompletions(void* data, Str, int, Str query,
         }
         n++;
     }
+    for (const auto& snippet : kCompletionSnippets) {
+        Str label = Str(snippet[0]);
+        if (!StoryHighlightMatches(mode, query, label)) {
+            continue;
+        }
+        if (out && n < cap) {
+            out[n] = {};
+            out[n].label = label;
+            out[n].insertText = Str(snippet[1]);
+            out[n].insertTextFormat = InsertTextFormat::Snippet;
+        }
+        n++;
+    }
     return n;
 }
 
@@ -214,6 +235,145 @@ static CompletionHighlightFn StoryHighlightFn(StoryCompletionHighlight mode) {
     return HighlightPrefix;
 }
 
+static const char* kSignatureHelpText =
+    "let value = clamp\nlet price = format_price\n";
+
+// The functions the Signature Help tab knows: a label and its parameters,
+// each with a line of documentation.
+static const ParameterInformation kClampParameters[] = {
+    {StrL("value: f32"), 0, -1, StrL("The number to restrict.")},
+    {StrL("min: f32"), 0, -1, StrL("The lower bound.")},
+    {StrL("max: f32"), 0, -1, StrL("The upper bound, at least `min`.")},
+};
+static const ParameterInformation kFormatPriceParameters[] = {
+    {StrL("amount: f64"), 0, -1,
+     StrL("The price in the currency's major unit.")},
+    {StrL("currency: &str"), 0, -1, StrL("An ISO 4217 code, such as `USD`.")},
+    {StrL("decimals: usize"), 0, -1, StrL("Digits after the decimal point.")},
+};
+static const struct {
+    Str name;
+    SignatureInformation signature;
+} kStorySignatures[] = {
+    {StrL("clamp"),
+     {StrL("fn clamp(value: f32, min: f32, max: f32) -> f32"),
+      {},
+      kClampParameters,
+      3}},
+    {StrL("format_price"),
+     {StrL("fn format_price(amount: f64, currency: &str, decimals: usize) -> "
+           "String"),
+      {},
+      kFormatPriceParameters,
+      3}},
+};
+
+// Answers for the caret inside the parentheses of a known function, with the
+// argument the caret is in as the active parameter.
+static bool StorySignatureHelp(void*, Arena*, Str text, int offset,
+                               const SignatureHelpContext*,
+                               SignatureHelp* out) {
+    int depth = 0;
+    int commas = 0;
+    for (int ix = offset - 1; ix >= 0; ix--) {
+        char ch = text.s[ix];
+        if (ch == ')') {
+            depth++;
+        } else if (ch == '(' && depth > 0) {
+            depth--;
+        } else if (ch == '(') {
+            Str before(text.s, ix);
+            for (const auto& known : kStorySignatures) {
+                int start = ix - len(known.name);
+                if (!StrEndsWith(before, known.name) ||
+                    (start > 0 && (text.s[start - 1] == '_' ||
+                                   isalnum((uint8_t)text.s[start - 1])))) {
+                    continue;
+                }
+                out->signatures = &known.signature;
+                out->nSignatures = 1;
+                out->activeParameter = commas;
+                return true;
+            }
+            return false;
+        } else if (ch == ',' && depth == 0) {
+            commas++;
+        }
+    }
+    return false;
+}
+
+static bool StorySignatureTrigger(void*, int, Str newText) {
+    return StrEq(newText, StrL("(")) || StrEq(newText, StrL(","));
+}
+
+// Renames every word of the text that is the same as the one at the caret.
+static bool StoryRename(void*, Arena*, Str text, int offset, Str newName,
+                        Vec<TextEditItem>* edits, Str* error) {
+    // It looks for the name on the UI thread, unlike a language server.
+    if (len(text) > 10000) {
+        *error = StrL("This text is too long to search.");
+        return false;
+    }
+    Selection whole;
+    if (!RopeExt::Of(newName).WordRange(0, &whole) || whole.start != 0 ||
+        whole.end != len(newName)) {
+        *error = StrL("A name has no spaces or symbols.");
+        return false;
+    }
+    RopeExt rope = RopeExt::Of(text);
+    Str name = rope.WordAt(offset);
+    for (int at = 0; len(name) > 0 && at + len(name) <= len(text);) {
+        int found = StrFind(Str(text.s + at, len(text) - at), name);
+        if (found < 0) break;
+        Selection word = {at + found, at + found + len(name)};
+        Selection around;
+        if (rope.WordRange(word.start, &around) && around.start == word.start &&
+            around.end == word.end) {
+            VecAppend(*edits, TextEditItem{word, newName});
+        }
+        at = word.end;
+    }
+    return true;
+}
+
+// Finds every use of the word at the caret. The one after `let`, `mut` or
+// `fn` is where the name is written.
+static void StoryHighlights(void*, Str text, int offset,
+                            Vec<DocumentHighlight>* out) {
+    // It answers on the main thread, so it leaves long texts alone.
+    if (len(text) > 8 * 1024 || len(text) == 0) return;
+    RopeExt rope = RopeExt::Of(text);
+    // WordAt finds no word at the end of the text.
+    Str name = rope.WordAt(std::min(offset, len(text) - 1));
+    for (int at = 0; len(name) > 0 && at + len(name) <= len(text);) {
+        int found = StrFind(Str(text.s + at, len(text) - at), name);
+        if (found < 0) break;
+        int start = at + found;
+        at = start + len(name);
+        Selection word;
+        if (!rope.WordRange(start, &word)) continue;
+        // Read a longer word once: it can contain the name many times.
+        at = std::max(at, word.end);
+        if (word.Len() != len(name)) continue;
+        Str before = Str(text.s, word.start);
+        bool isWrite = StrEndsWith(before, StrL("let ")) ||
+                       StrEndsWith(before, StrL("mut ")) ||
+                       StrEndsWith(before, StrL("fn "));
+        VecAppend(*out, DocumentHighlight{
+                            word, isWrite ? DocumentHighlightKind::Write
+                                          : DocumentHighlightKind::Text});
+    }
+}
+
+static void EditorStoryInitKeys() {
+    static uint32_t bound = 0;
+    if (bound == KeymapGeneration()) return;
+    bound = KeymapGeneration();
+    KeyBinding binding = {"f2", input::Rename(), "Input && mode == editor"};
+    KeymapBind(&binding, 1);
+}
+
 struct EditorStory {
     int tab = 0;
     bool readOnly = false;
@@ -227,6 +387,7 @@ struct EditorStory {
     InputState code;
     InputState decorations;
     InputState completions;
+    InputState signatureHelp;
     StoryCompletionHighlight completionHighlight =
         StoryCompletionHighlight::Prefix;
     // create_range_decorations_collection: geometry is a separate owner
@@ -262,10 +423,10 @@ static void EditorAct(EditorStory* self, Ctx* cx, const ClickEvent*,
         self->completions.completionHighlight
             .fn = StoryHighlightFn(self->completionHighlight);
         if (self->completions.completion.open) {
-            CompletionItem items[6];
+            CompletionItem items[8];
             int n = StoryCompletions(&self->completionHighlight, {}, 0,
                                      self->completions.completion.query,
-                                     nullptr, items, 6);
+                                     nullptr, items, 8);
             InputPresentCompletionItems(
                 &self->completions, self->completions.completion.triggerStart,
                 self->completions.completion.query, items, n);
@@ -279,11 +440,15 @@ static void EditorAct(EditorStory* self, Ctx* cx, const ClickEvent*,
 El* EditorStory::Render(EditorStory* self, Ctx* cx) {
     Arena* a = cx->a;
     const Theme& th = ThemeNow(cx->app);
+    EditorStoryInitKeys();
     if (!self->seeded) {
         self->seeded = true;
         self->code.kind = InputKind::Editor;
         self->decorations.kind = InputKind::Editor;
         InputSetValue(&self->code, Str(kEditorCode));
+        RenameProvider{nullptr, &StoryRename}.Install(&self->code);
+        DocumentHighlightProvider{nullptr, &StoryHighlights}
+            .Install(&self->code);
         InputSetValue(&self->decorations, Str(kDecorationText));
         self->lineDecorations = InputCreateLineDecorationsCollection(
             &self->decorations, {&StoryLineBackgrounds, nullptr, true});
@@ -292,6 +457,11 @@ El* EditorStory::Render(EditorStory* self, Ctx* cx) {
         self->completions.completionData = &self->completionHighlight;
         self->completions.completionTrigger = &StoryCompletionAlways;
         self->completions.completionHighlight.fn = HighlightPrefix;
+        self->signatureHelp.kind = InputKind::Editor;
+        InputSetValue(&self->signatureHelp, Str(kSignatureHelpText));
+        SignatureHelpProvider{nullptr, &StorySignatureHelp,
+                              &StorySignatureTrigger}
+            .Install(&self->signatureHelp);
         Str text = Str(kDecorationText);
         Str fill = StrL("marks a tracked range.");
         Str frame = StrL("outlines a tracked range.");
@@ -345,20 +515,22 @@ El* EditorStory::Render(EditorStory* self, Ctx* cx) {
     self->code.readonly = self->readOnly;
     self->decorations.readonly = self->readOnly;
     self->completions.readonly = self->readOnly;
+    self->signatureHelp.readonly = self->readOnly;
     // v_flex().size_full(): StoryContainerBody gives this page the pane's
     // height, and the editor takes what the tab row leaves.
     El* page = Div(a)->FlexCol()->Gap(12)->SizeFull();
 
     // The tab bar on the left, the Options menu on the right.
     El* head = Div(a)->FlexRow()->W(kFill)->ItemsCenter()->JustifyBetween();
-    // TabBar::new(..).w(px(420)).underline(): three tabs, Code,
-    // Decorations and Completions.
+    // TabBar::new(..).w(px(540)).underline(): four tabs, Code, Decorations,
+    // Completions and Signature Help.
     head->Child(Div(a)->Child(component::Tabs::New(cx)
-                                  ->W(420)
+                                  ->W(540)
                                   ->Underline()
                                   ->Tab(StrL("Code"))
                                   ->Tab(StrL("Decorations"))
                                   ->Tab(StrL("Completions"))
+                                  ->Tab(StrL("Signature Help"))
                                   ->Selected(self->tab)
                                   ->OnChange(Listen(cx, &SetEditorTab))
                                   ->IntoEl()));
@@ -411,12 +583,22 @@ El* EditorStory::Render(EditorStory* self, Ctx* cx) {
         edited = &self->decorations;
     } else if (self->tab == 2) {
         edited = &self->completions;
+    } else if (self->tab == 3) {
+        edited = &self->signatureHelp;
     }
     component::Editor* ed = component::Editor::New(cx, StrL("editor"), edited);
     float editorH = WindowSize(cx->win).dipH - 262;
     if (self->tab == 2) {
-        // Label::new("Type fl or log to compare highlights.").text_sm()
-        box->Child(TextEl(a, StrL("Type fl or log to compare highlights."))
+        // Label::new("Type fl or log to compare highlights, or for to insert a
+        // snippet.").text_sm()
+        box->Child(TextEl(a, StrL("Type fl or log to compare highlights, or "
+                                  "for to insert a snippet."))
+                       ->Font(14)
+                       ->Fg(th.mutedFg));
+        editorH -= 28.f;
+    } else if (self->tab == 3) {
+        box->Child(TextEl(a, StrL("Type ( after clamp or format_price, and a "
+                                  "comma for the next argument."))
                        ->Font(14)
                        ->Fg(th.mutedFg));
         editorH -= 28.f;

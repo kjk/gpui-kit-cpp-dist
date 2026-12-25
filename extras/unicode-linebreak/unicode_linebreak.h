@@ -161,6 +161,8 @@ uint64_t PlatPageSize();
 uint64_t PlatLargePageSize();
 
 uint64_t PlatArenaReserveSize();
+
+uint64_t PlatArenaSmallReserveSize();
 void* PlatMemReserve(uint64_t size);
 
 bool PlatMemCommit(void* base, uint64_t size, bool largePages);
@@ -216,6 +218,7 @@ struct PlatFacts {
     char pathSep = '/';
     bool pathsCaseFold = false;
     bool isWindows = false;
+    bool isMac = false;
 
     bool secondaryIsCommand = false;
 
@@ -257,6 +260,7 @@ struct PlatFacts {
     float windowShadowSize = 0.f;
 
     uint64_t arenaReserveSize = 64ull * 1024ull * 1024ull;
+    uint64_t arenaSmallReserveSize = 64ull * 1024ull * 1024ull;
 
     bool (*exePath)(char* out, int cap) = nullptr;
 
@@ -268,6 +272,7 @@ extern const PlatFacts kPlatFacts;
 char PlatPathSep();
 bool PlatPathsCaseFold();
 bool PlatIsWindows();
+bool PlatIsMac();
 bool PlatSecondaryIsCommand();
 bool PlatKbdApple();
 bool PlatWordDeleteStopsAtWhitespace();
@@ -527,6 +532,8 @@ struct Arena {
 };
 
 Arena* ArenaNew();
+
+Arena* ArenaNewSmall();
 void ArenaDelete(Arena* arena);
 
 uint64_t ArenaUsed(Arena* arena);

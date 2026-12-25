@@ -113,7 +113,7 @@ static const StoryInfo kMeta[StoryCount] = {
      "Compare two source versions with ordinary or center-facing gutters."},
     {"editor", "Editor",
      "Code editor with theme-aware syntax highlighting and "
-     "folding."},
+     "folding. Press F2 to rename a word."},
     {"empty", "Empty",
      "Compose empty states with icons, avatars, actions, and custom content."},
     {"form", "Form", "Form to collect multiple inputs."},
@@ -173,6 +173,9 @@ static const StoryInfo kMeta[StoryCount] = {
     {"radio", "Radio", "Choose one option from a set."},
     {"rating", "Rating", "A simple interactive star rating component."},
     {"resizable", "Resizable", "The resizable panels."},
+    {"reveal-tab-focus", "Reveal Tab Focus",
+     "Scroll areas keep the focused control in view during keyboard "
+     "navigation."},
     {"scrollbar", "Scrollbar", "Add scrollbar to a scrollable element."},
     {"select", "Select",
      "Displays a list of options for the user to pick "
@@ -1446,9 +1449,21 @@ static void StoryInitKeys() {
     bound = KeymapGeneration();
     KeyBinding bindings[] = {
         // cmd-o on macOS, ctrl-o elsewhere, which is what `secondary-` is.
+        {"secondary-/", input::ToggleComments(), "Input && mode == editor"},
         {"secondary-o", ActOpen(), nullptr},
+        {"alt-up", input::MoveLineUp(), "Input && mode == editor"},
+        {"alt-down", input::MoveLineDown(), "Input && mode == editor"},
+        {"secondary-shift-alt-up", input::CopyLineUp(),
+         "Input && mode == editor"},
+        {"secondary-shift-alt-down", input::CopyLineDown(),
+         "Input && mode == editor"},
+        {"secondary-shift-k", input::DeleteLine(), "Input && mode == editor"},
         {"ctrl-shift-p", ActOpenCommandPalette(), nullptr},
         {"secondary-k", ActOpenThemePalette(), nullptr},
+        {"secondary-d", input::SelectNextOccurrence(),
+         "Input && mode == editor"},
+        {"secondary-shift-l", input::SelectAllOccurrences(),
+         "Input && mode == editor"},
 #if GPUI_OS_MAC
         {"cmd-q", ActQuit(), nullptr},
         // Not upstream's, because upstream has no such rows: on a Mac these
@@ -1890,7 +1905,7 @@ static El* Footer(StoryApp* app, Ctx* cx) {
                 ->Child(StoryTxt(
                     cx, ThemeRegistryActive(cx->app, ThemeGet(cx->app)), 12,
                     th.mutedFg))
-                ->Child(StoryTxt(cx, StrL("v0.7.0"), 12, th.mutedFg))
+                ->Child(StoryTxt(cx, StrL("v1.1.0"), 12, th.mutedFg))
                 // gallery.rs puts the repository link last in the bar's
                 // right group, as a ghost icon button.
                 ->Child(component::Button::New(cx, StrL("assistant"))

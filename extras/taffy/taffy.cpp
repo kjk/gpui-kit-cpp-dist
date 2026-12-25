@@ -213,6 +213,14 @@ Arena* ArenaNew() {
     return ArenaAlloc(ArenaDefaultParams());
 }
 
+Arena* ArenaNewSmall() {
+    ArenaParams params = ArenaDefaultParams();
+    params.reserveSize = PlatArenaSmallReserveSize();
+    Arena* arena = ArenaAlloc(params);
+    if (arena) arena->reserveChunkSize = ArenaDefaultReserveSize();
+    return arena;
+}
+
 static Arena* ArenaAlloc(const ArenaParams& srcParams) {
     ArenaParams params = srcParams;
     if (params.reserveSize == 0) {
@@ -2194,6 +2202,9 @@ bool PlatPathsCaseFold() {
 bool PlatIsWindows() {
     return kPlatFacts.isWindows;
 }
+bool PlatIsMac() {
+    return kPlatFacts.isMac;
+}
 bool PlatSecondaryIsCommand() {
     return kPlatFacts.secondaryIsCommand;
 }
@@ -2253,6 +2264,9 @@ float PlatWindowShadowSize() {
 }
 uint64_t PlatArenaReserveSize() {
     return kPlatFacts.arenaReserveSize;
+}
+uint64_t PlatArenaSmallReserveSize() {
+    return kPlatFacts.arenaSmallReserveSize;
 }
 
 bool PlatGetExePath(char* out, int cap) {
@@ -20014,6 +20028,7 @@ static bool DisclaimSpeechResponsibility(int argc, char** argv, int* status) {
 }
 
 const PlatFacts kPlatFacts = {
+    .isMac = true,
     .secondaryIsCommand = true,
     .kbdApple = true,
     .wordDeleteStopsAtWhitespace = false,
@@ -20515,6 +20530,7 @@ const PlatFacts kPlatFacts = {
     .asyncIo = true,
 
     .arenaReserveSize = 4ull * 1024ull * 1024ull,
+    .arenaSmallReserveSize = 64ull * 1024ull,
 };
 
 }
